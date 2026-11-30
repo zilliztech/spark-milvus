@@ -52,6 +52,64 @@ class HadoopStorageKeysTest extends AnyFunSuite with Matchers {
     out(StorageProperties.CloudProvider) shouldBe "aliyun"
   }
 
+  test("GCP IAM inherits the job-wide GCS impersonation account") {
+    val key = "fs.gs.auth.impersonation.service.account"
+    val target = "fs.gcp_target_service_account"
+    val iam = Map(
+      StorageProperties.CloudProvider -> "gcp",
+      StorageProperties.UseIam -> "true"
+    )
+    val c = conf(key -> " data@example.org ")
+    def inherited(options: Map[String, String]) =
+      HadoopStorageKeys
+        .toFsProperties(c, "bucket", declared = options)
+        .get(target)
+
+    inherited(iam) shouldBe Some("data@example.org")
+    inherited(iam.updated(StorageProperties.CloudProvider, "aws")) shouldBe None
+    inherited(iam.updated(StorageProperties.UseIam, "false")) shouldBe None
+    inherited(
+      iam.updated(
+        StorageProperties.CredentialEndpoint,
+        "https://broker.example.org"
+      )
+    ) shouldBe None
+    inherited(
+      iam ++ Map(
+        StorageProperties.AccessKeyId -> "id",
+        StorageProperties.AccessKeyValue -> "secret"
+      )
+    ) shouldBe None
+    c.set(key, " ")
+    inherited(iam) shouldBe None
+    c.unset(key)
+    inherited(iam) shouldBe None
+  }
+
+  test(
+    "an explicit native GCP identity wins over Hadoop impersonation mappings"
+  ) {
+    val key = "fs.gs.auth.impersonation.service.account"
+    val target = "fs.gcp_target_service_account"
+    val c = conf(
+      key -> "default@example.org",
+      s"$key.for.user.reader" -> "reader@example.org"
+    )
+    val options = Map(
+      StorageProperties.CloudProvider -> "gcp",
+      StorageProperties.UseIam -> "true",
+      StorageProperties.Address -> "storage.googleapis.com"
+    )
+    intercept[IllegalArgumentException](
+      StorageOptions.storagePropertiesFor(c, "bucket", options)
+    ).getMessage should include(target)
+    StorageOptions.storagePropertiesFor(
+      c,
+      "bucket",
+      options.updated(target, "native@example.org")
+    )(target) shouldBe "native@example.org"
+  }
+
   test("no storage keys yields an empty map, safe to merge") {
     HadoopStorageKeys.toFsProperties(
       conf("spark.sql.shuffle.partitions" -> "200")
