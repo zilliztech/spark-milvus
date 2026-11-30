@@ -26,9 +26,8 @@ function(milvus_add_storage)
       aws-c-io aws-c-http aws-c-s3 milvus-common)
     find_package(${dependency} REQUIRED CONFIG)
   endforeach()
-  # The pinned Storage transport needs the upstream borrowed-handle accessor.
-  # Apply its header-only SDK extension in this build tree; never edit Conan's
-  # package or execute the upstream engine's CMake files.
+  # The transport needs a borrowed CRT handle and per-client GCP credentials.
+  # Generate the pinned Storage SDK header extensions in this build tree.
   unset(STORAGE_S3_CRT_INCLUDE_DIR CACHE)
   find_path(STORAGE_S3_CRT_INCLUDE_DIR aws/s3-crt/S3CrtClient.h
     HINTS ${AWSSDK_INCLUDE_DIRS} NO_DEFAULT_PATH REQUIRED)
@@ -44,12 +43,30 @@ function(milvus_add_storage)
     "public:
   // Borrowed handle. The S3CrtClient must outlive every submitted request.
   struct aws_s3_client* GetUnderlyingS3Client() const noexcept { return m_s3CrtClient; }
+  using Aws::Client::AWSClient::GetCredentialsProvider;
 private:
 ${storage_native_member}"
     storage_sdk_content "${storage_sdk_content}")
   set(storage_sdk_overlay "${CMAKE_CURRENT_BINARY_DIR}/sdk-extension")
   file(MAKE_DIRECTORY "${storage_sdk_overlay}/aws/s3-crt")
   file(CONFIGURE OUTPUT "${storage_sdk_overlay}/aws/s3-crt/S3CrtClient.h"
+    CONTENT "${storage_sdk_content}" @ONLY)
+  set(storage_core_header "${STORAGE_S3_CRT_INCLUDE_DIR}/aws/core/client/AWSClient.h")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${storage_core_header}")
+  file(READ "${storage_core_header}" storage_sdk_content)
+  set(storage_interceptor_list "Aws::Vector<std::shared_ptr<smithy::interceptor::Interceptor>> m_interceptors;")
+  string(FIND "${storage_sdk_content}" "${storage_interceptor_list}" storage_member_offset)
+  if(storage_member_offset EQUAL -1)
+    message(FATAL_ERROR "Unsupported AWSClient header: review the request interceptor extension")
+  endif()
+  string(REPLACE "${storage_interceptor_list}" "${storage_interceptor_list}
+        public:
+            void AddRequestInterceptor(std::shared_ptr<smithy::interceptor::Interceptor> interceptor) {
+                m_interceptors.emplace_back(std::move(interceptor));
+            }
+        private:" storage_sdk_content "${storage_sdk_content}")
+  file(MAKE_DIRECTORY "${storage_sdk_overlay}/aws/core/client")
+  file(CONFIGURE OUTPUT "${storage_sdk_overlay}/aws/core/client/AWSClient.h"
     CONTENT "${storage_sdk_content}" @ONLY)
   include_directories(BEFORE "${storage_sdk_overlay}")
   find_package(libavrocpp QUIET CONFIG)

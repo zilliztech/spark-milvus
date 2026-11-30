@@ -24,11 +24,18 @@ class StorageSourceGraphTest(unittest.TestCase):
             source = Path(directory)
             corrosion = source / "corrosion"
             corrosion.mkdir()
-            sdk = source / "sdk" / "aws" / "s3-crt"
-            sdk.mkdir(parents=True)
-            sdk_header = sdk / "S3CrtClient.h"
-            original_header = "class S3CrtClient {\n  struct aws_s3_client* m_s3CrtClient = {};\n};\n"
-            sdk_header.write_text(original_header)
+            sdk = source / "sdk"
+            headers = {
+                "aws/s3-crt/S3CrtClient.h": "class S3CrtClient {\n  struct aws_s3_client* m_s3CrtClient = {};\n};\n",
+                "aws/core/client/AWSClient.h": (
+                    "class AWSClient {\n    Aws::Vector<std::shared_ptr<smithy::interceptor::Interceptor>> "
+                    "m_interceptors;\n};\n"
+                ),
+            }
+            for name, original in headers.items():
+                header = sdk / name
+                header.parent.mkdir(parents=True)
+                header.write_text(original)
             (source / "dummy.cpp").write_text("int storage_graph_fixture;\n")
             (corrosion / "CMakeLists.txt").write_text("""
 function(corrosion_import_crate)
@@ -118,37 +125,47 @@ file(WRITE "${CMAKE_BINARY_DIR}/bridges" "${bridges}")
             providers = set((build / "providers").read_text().split(";"))
             self.assertTrue({"AWS::aws-c-io", "AWS::aws-c-http", "AWS::aws-c-s3",
                              "AWS::aws-sdk-cpp-s3-crt"} <= providers)
-            self.assertEqual(sdk_header.read_text(), original_header)
-            overlay = build / "sdk-extension/aws/s3-crt/S3CrtClient.h"
-            self.assertIn("GetUnderlyingS3Client() const noexcept", overlay.read_text())
+            overlay = build / "sdk-extension"
+            crt = (overlay / "aws/s3-crt/S3CrtClient.h").read_text()
+            self.assertIn("GetUnderlyingS3Client() const noexcept", crt)
+            self.assertIn("using Aws::Client::AWSClient::GetCredentialsProvider;", crt)
+            core = (overlay / "aws/core/client/AWSClient.h").read_text()
+            self.assertIn("void AddRequestInterceptor(", core)
             # Refuse an SDK whose layout no longer matches the reviewed extension.
-            sdk_header.write_text("class S3CrtClient {};\n")
-            result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, timeout=60)
-            self.assertNotEqual(result.returncode, 0, result.stdout)
-            self.assertIn("Unsupported S3CrtClient header", result.stdout)
+            for name, original in headers.items():
+                with self.subTest(header=name):
+                    header = sdk / name
+                    self.assertEqual(header.read_text(), original)
+                    header.write_text(f"class {header.stem} {{}};\n")
+                    result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, timeout=60)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(f"Unsupported {header.stem} header", result.stdout)
+                    header.write_text(original)
 
 
-    def test_header_extension_matches_the_pinned_upstream_extension(self):
-        # The adapter reimplements the extension instead of running upstream
-        # CMake; the anchor and the inserted declaration must stay identical.
+    def test_header_extensions_match_pinned_upstream(self):
+        # Compare the anchors and declarations without running upstream CMake.
         repository = Path(__file__).resolve().parents[2]
         upstream = repository / "milvus-storage/cpp/ExtendS3CrtClient.cmake"
         if not upstream.is_file():
             self.skipTest("Initialize milvus-storage to compare the pinned SDK extension")
         adapter = repository / "native/build/cmake/Storage.cmake"
 
-        def extension(path):
+        def extension(path, anchor):
             text = path.read_text()
-            member = re.search(r'set\((?:storage_)?native_member "([^"\n]*)"\)', text)
+            variable = ("storage_" if path == adapter else "") + anchor
+            member = re.search(rf'set\({variable} "([^"\n]*)"\)', text)
+            reference = "${" + variable + "}"
             replacement = re.search(
-                r'string\(REPLACE "\$\{(?:storage_)?native_member\}"\s*"([^"]*)"', text)
+                rf'string\(REPLACE "{re.escape(reference)}"\s*"([^"]*)"', text)
             self.assertIsNotNone(member, path)
             self.assertIsNotNone(replacement, path)
-            inserted = replacement.group(1).replace("${storage_native_member}", "${native_member}")
-            return member.group(1), inserted
+            return member.group(1), replacement.group(1).replace(reference, member.group(1))
 
-        self.assertEqual(extension(adapter), extension(upstream))
+        for anchor in ("native_member", "interceptor_list"):
+            with self.subTest(anchor=anchor):
+                self.assertEqual(extension(adapter, anchor), extension(upstream, anchor))
 
 
 if __name__ == "__main__":
