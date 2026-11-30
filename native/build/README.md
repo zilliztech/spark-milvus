@@ -17,15 +17,16 @@ requires Talon's C++ filesystem, Rust feature and generated CXX bridge; all
 three are compiled and provenance records `storage.talon=true`. Talon routing
 keeps the upstream default `fs.talon.mode=0`. Storage now requires the native
 AWS CRT transport (`storage.crt=true`), its SDK S3 CRT client and the shared
-`aws-c-io`, `aws-c-http` and `aws-c-s3` providers. The independent adapter owns
-the pinned SDK's header extension: it adds the upstream borrowed native-handle
-accessor in a build-local header overlay without changing the cached SDK or
-the class layout. An unexpected SDK header fails configuration. The overlay is
+`aws-c-io`, `aws-c-http` and `aws-c-s3` providers. The independent adapter
+generates two AWS SDK headers in the build directory. `S3CrtClient.h` exposes
+the native handle and the client's credential provider. `AWSClient.h` lets
+Storage register a request interceptor for the GCP identity bound to each
+client. An unexpected SDK header layout fails configuration. The overlay is
 added with `include_directories(BEFORE)` in the adapter's directory, so every
 target defined after it there, including the component CMake, compiles against
-the extended header. The adapter reimplements the pinned Storage's
+the extended headers. The adapter reimplements the pinned Storage's
 `cpp/ExtendS3CrtClient.cmake` instead of including it, and
-`test_storage_cmake.py` requires both to apply the same extension. Changing the
+`test_storage_cmake.py` checks both extensions against that file. Changing the
 Storage gitlink requires a fresh native bundle.
 
 ## Toolchain and dependency graph
