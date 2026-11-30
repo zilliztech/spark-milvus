@@ -513,8 +513,8 @@ object HadoopStorageKeys extends Logging {
     *
     * An empty `bucket` reads the global keys only.
     *
-    * Empty when neither an `fs.s3a.*` nor an `fs.oss.*` key is present, so a
-    * caller can merge it over user options unconditionally.
+    * For a GCP target in IAM mode, inherit Hadoop's job-wide impersonation
+    * account unless the caller already supplied a native identity.
     */
   def toFsProperties(
       conf: Configuration,
