@@ -18,6 +18,8 @@ class ToolchainPinTest(unittest.TestCase):
         self.assertEqual(self.pins["format"], 1)
         for name in ("rust", "java"):
             self.assertIsNotNone(VERSION.fullmatch(self.pins[name]), name)
+        self.assertRegex(self.pins["temurinSemver"],
+                         r"^" + re.escape(self.pins["java"]) + r"\+[0-9]+(?:\.[0-9A-Za-z-]+)*\Z")
 
     def test_dockerfile_defaults_to_the_pinned_rust(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

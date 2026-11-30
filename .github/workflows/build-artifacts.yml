@@ -101,7 +101,7 @@ jobs:
           python-version: '3.12'
       - name: Read the pinned toolchain versions
         id: toolchain
-        run: python3 -c 'import json; print("java=" + json.load(open("native/build/toolchain.json"))["java"])' >> "$GITHUB_OUTPUT"
+        run: python3 -c 'import json; print("java=" + json.load(open("native/build/toolchain.json"))["temurinSemver"])' >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
