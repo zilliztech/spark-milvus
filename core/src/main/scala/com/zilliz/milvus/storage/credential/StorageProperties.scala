@@ -26,6 +26,8 @@ object StorageProperties {
   val AccessKeyId = "fs.access_key_id"
   val AccessKeyValue = "fs.access_key_value"
   val RoleArn = "fs.role_arn"
+  val GcpTargetServiceAccount = "fs.gcp_target_service_account"
+  val CredentialEndpoint = "fs.credential_endpoint"
   val SessionName = "fs.session_name"
   val ExternalId = "fs.external_id"
   val UseVirtualHost = "fs.use_virtual_host"

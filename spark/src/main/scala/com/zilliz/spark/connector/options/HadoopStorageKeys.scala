@@ -27,6 +27,8 @@ object HadoopStorageKeys extends Logging {
 
   private val S3A = "fs.s3a."
   private val OSS = "fs.oss."
+  private val GcsImpersonationAccount =
+    "fs.gs.auth.impersonation.service.account"
 
   /** What a Hadoop credential provider class takes its identity from, in the
     * terms the native layer has: static keys, its default credential chain, or
@@ -559,8 +561,29 @@ object HadoopStorageKeys extends Logging {
         Some(StorageProperties.CloudProvider -> "aliyun")
       else None
 
-    val out = s3a ++ oss ++ provider
-    out
+    val gcpTarget =
+      if (
+        declaredCloud.contains("gcp") &&
+        declared
+          .get(StorageProperties.UseIam)
+          .exists(_.trim.equalsIgnoreCase("true")) &&
+        !declaredIdentity &&
+        !declared.contains(StorageProperties.GcpTargetServiceAccount) &&
+        !declared.contains(StorageProperties.CredentialEndpoint)
+      ) {
+        // A native filesystem has one identity across the driver and executors.
+        // A job-wide default cannot stand in for a Hadoop user or group override.
+        require(
+          conf.getPropsWithPrefix(s"$GcsImpersonationAccount.for.").isEmpty,
+          s"User or group GCS impersonation requires an explicit ${StorageProperties.GcpTargetServiceAccount}"
+        )
+        Option(conf.getTrimmed(GcsImpersonationAccount))
+          .filter(_.nonEmpty)
+          .map(StorageProperties.GcpTargetServiceAccount -> _)
+          .toMap
+      } else Map.empty[String, String]
+
+    s3a ++ oss ++ provider ++ gcpTarget
   }
 
   /** Opens the store the driver reads snapshots, manifests, footers, delete
