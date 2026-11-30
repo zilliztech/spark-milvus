@@ -634,6 +634,7 @@ class WorkflowGateTest(unittest.TestCase):
         pins = by_name["Read the pinned toolchain versions"]
         self.assertEqual(pins["id"], "toolchain")
         self.assertIn("native/build/toolchain.json", pins["run"])
+        self.assertIn('["temurinSemver"]', pins["run"])
         java = next(step for step in steps if step.get("uses", "").startswith("actions/setup-java@"))
         self.assertLess(steps.index(pins), steps.index(java))
         self.assertEqual(java["with"]["java-version"], "${{ steps.toolchain.outputs.java }}")
