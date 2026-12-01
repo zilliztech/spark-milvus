@@ -128,31 +128,34 @@ final class OptionStringsSnapshotSource(milvusOption: MilvusOption)
       rawOption,
       MilvusOption.SnapshotPartitionIds
     )
-    val schemaBytes = option(MilvusOption.SnapshotSchemaBytes)
-      .map { base64 =>
-        try Base64.getDecoder.decode(base64)
-        catch {
-          case NonFatal(e) =>
-            throw new IllegalArgumentException(
-              s"Failed to parse ${MilvusOption.SnapshotSchemaBytes}: ${e.getMessage}",
-              e
-            )
+    val (schemaBytes, catalogHasExternalMapping) =
+      option(MilvusOption.SnapshotSchemaBytes)
+        .map { base64 =>
+          try Base64.getDecoder.decode(base64) -> false
+          catch {
+            case NonFatal(e) =>
+              throw new IllegalArgumentException(
+                s"Failed to parse ${MilvusOption.SnapshotSchemaBytes}: ${e.getMessage}",
+                e
+              )
+          }
         }
-      }
-      .orElse(option(MilvusOption.SnapshotSchemaJson).map { json =>
-        SnapshotJson.parse(json) match {
-          case Right(metadata) => metadata.collection.schema.toProtobufBytes
-          case Left(err) =>
-            throw new IllegalArgumentException(
-              s"Failed to parse ${MilvusOption.SnapshotSchemaJson}: $err"
-            )
-        }
-      })
-      .getOrElse(
-        throw new IllegalArgumentException(
-          s"V3 snapshot metadata requires ${MilvusOption.SnapshotSchemaBytes} or ${MilvusOption.SnapshotSchemaJson}"
+        .orElse(option(MilvusOption.SnapshotSchemaJson).map { json =>
+          SnapshotJson.parse(json) match {
+            case Right(metadata) =>
+              val schema = metadata.collection.schema
+              schema.toProtobufBytes -> schema.isExternalCollection
+            case Left(err) =>
+              throw new IllegalArgumentException(
+                s"Failed to parse ${MilvusOption.SnapshotSchemaJson}: $err"
+              )
+          }
+        })
+        .getOrElse(
+          throw new IllegalArgumentException(
+            s"V3 snapshot metadata requires ${MilvusOption.SnapshotSchemaBytes} or ${MilvusOption.SnapshotSchemaJson}"
+          )
         )
-      )
     val collectionId = OptionParsing.positiveLong(
       rawOption,
       MilvusOption.SnapshotCollectionId,
@@ -176,7 +179,8 @@ final class OptionStringsSnapshotSource(milvusOption: MilvusOption)
         milvusOption.options
       )
     ) match {
-      case Right(s) => s
+      case Right(s) =>
+        s.copy(catalogHasExternalMapping = catalogHasExternalMapping)
       case Left(e) =>
         throw new IllegalArgumentException(
           s"Invalid snapshot options: ${e.getMessage}",

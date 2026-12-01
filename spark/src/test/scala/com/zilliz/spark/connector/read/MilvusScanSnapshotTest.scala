@@ -372,6 +372,25 @@ class MilvusScanSnapshotTest extends AnyFunSuite {
     MilvusTable(snapshot, milvusOption, Some(baseSchema)).schema()
   }
 
+  test("explicit JSON snapshot options preserve external collection identity") {
+    val json = vectorSnapshotSchemaJson.replace(
+      "\"fieldID\": 101",
+      "\"external_field\": \"source_vector\", \"fieldID\": 101"
+    )
+    assert(json != vectorSnapshotSchemaJson)
+    val options = MilvusOption(
+      Map(
+        MilvusOption.SnapshotMode -> "true",
+        MilvusOption.SnapshotCollectionId -> "10",
+        MilvusOption.SnapshotSchemaJson -> json
+      )
+    )
+    val snapshot = new OptionStringsSnapshotSource(options)
+      .snapshot()
+      .fold(throw _, identity)
+    assert(snapshot.isExternalCollection)
+  }
+
   test("snapshotBucket extracts authority when URI host is null") {
     assert(
       StorageOptions.snapshotBucket(

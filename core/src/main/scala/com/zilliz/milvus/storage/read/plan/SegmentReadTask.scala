@@ -102,7 +102,8 @@ final case class SegmentReadTask(
     deletes: DeleteSource = DeleteSource.None,
     indexes: SegmentIndexes = SegmentIndexes.Unknown,
     snapshotRows: Option[Long] = None,
-    limits: ReadLimits = ReadLimits.Default
+    limits: ReadLimits = ReadLimits.Default,
+    isSorted: Boolean = false
 ) extends Serializable {
 
   /** True when this partition has to evaluate deletes at all. A reader checks

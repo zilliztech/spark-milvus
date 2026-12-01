@@ -45,10 +45,12 @@ object SnapshotSegmentFixture {
       indexes: Vector[IndexFileEntry] = Vector.empty,
       statsLogs: Seq[FieldBinlogEntry] = Seq.empty,
       segmentLevel: Long = 2L,
-      channelName: String = ""
+      channelName: String = "",
+      isSorted: Boolean = false
   ): Array[Byte] = {
     val schema = SnapshotSegmentSchema.schemaFor(version)
     val record = empty(schema).asInstanceOf[GenericRecord]
+    record.put("is_sorted", isSorted)
     record.put("segment_id", segmentId)
     record.put("partition_id", partitionId)
     record.put("segment_level", segmentLevel)

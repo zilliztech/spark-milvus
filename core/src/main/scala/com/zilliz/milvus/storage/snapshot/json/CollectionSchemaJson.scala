@@ -1,6 +1,8 @@
 package com.zilliz.milvus.storage.snapshot.json
 
-import com.fasterxml.jackson.annotation.{JsonAlias, JsonProperty}
+import scala.jdk.CollectionConverters._
+
+import com.fasterxml.jackson.annotation.{JsonAlias, JsonIgnore, JsonProperty}
 import com.fasterxml.jackson.databind.JsonNode
 
 /** A `{key, value}` pair: a field's `type_params` entry or a collection's
@@ -30,7 +32,10 @@ case class FieldJson(
     @JsonProperty("nullable") nullable: Option[Boolean] = None,
     @JsonProperty("is_function_output") isFunctionOutput: Option[Boolean] =
       None,
-    @JsonProperty("default_value") defaultValue: Option[JsonNode] = None
+    @JsonProperty("default_value") defaultValue: Option[JsonNode] = None,
+    @JsonProperty("external_field") @JsonAlias(
+      Array("externalField")
+    ) externalField: Option[String] = None
 ) {
 
   /** The data type code, whether the JSON wrote `5` or `"Int64"`. */
@@ -106,8 +111,36 @@ case class CollectionSchemaJson(
     ] = None,
     @JsonProperty("enable_dynamic_field") enableDynamicField: Option[Boolean] =
       None,
-    @JsonProperty("version") version: Int = 0
+    @JsonProperty("version") version: Int = 0,
+    @JsonProperty("external_source") @JsonAlias(
+      Array("externalSource")
+    ) externalSource: Option[String] = None,
+    @JsonProperty("external_spec") @JsonAlias(
+      Array("externalSpec")
+    ) externalSpec: Option[String] = None,
+    @JsonProperty("struct_array_fields") @JsonAlias(
+      Array("structArrayFields")
+    ) structArrayFields: Option[Seq[JsonNode]] = None
 ) {
+
+  /** External locations and connection settings stay in the driver-side JSON.
+    */
+  @JsonIgnore
+  def isExternalCollection: Boolean = {
+    def hasMapping(field: JsonNode): Boolean =
+      field.path("external_field").asText("").nonEmpty ||
+        field.path("externalField").asText("").nonEmpty
+    externalSource.exists(_.nonEmpty) || externalSpec.exists(_.nonEmpty) ||
+    fields.exists(_.externalField.exists(_.nonEmpty)) ||
+    structArrayFields.iterator.flatten.exists { parent =>
+      hasMapping(parent) || parent
+        .path("fields")
+        .elements()
+        .asScala
+        .exists(hasMapping)
+    }
+  }
+
   def getFieldByName(name: String): Option[FieldJson] =
     fields.find(_.name == name)
 

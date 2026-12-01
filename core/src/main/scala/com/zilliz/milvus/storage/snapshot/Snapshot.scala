@@ -33,8 +33,42 @@ final case class Snapshot(
     indexes: Option[Vector[CollectionIndex]] = None,
     buildIds: Option[Vector[Long]] = None,
     id: Option[Long] = None,
-    layout: Option[SnapshotLayout] = None
+    layout: Option[SnapshotLayout] = None,
+    catalogHasExternalMapping: Boolean = false
 ) {
+
+  /** Existing Java callers construct snapshots with the twelve-argument
+    * constructor.
+    */
+  def this(
+      name: String,
+      collectionId: Long,
+      createdAt: Option[Long],
+      schema: ProtoSchema,
+      partitionIds: Seq[Long],
+      segments: Seq[Segment],
+      origin: SnapshotOrigin,
+      bucket: String,
+      indexes: Option[Vector[CollectionIndex]],
+      buildIds: Option[Vector[Long]],
+      id: Option[Long],
+      layout: Option[SnapshotLayout]
+  ) = this(
+    name,
+    collectionId,
+    createdAt,
+    schema,
+    partitionIds,
+    segments,
+    origin,
+    bucket,
+    indexes,
+    buildIds,
+    id,
+    layout,
+    false
+  )
+
   require(
     id.forall(_ > 0L),
     s"snapshot id must be positive, got ${id.getOrElse(0L)}"
@@ -45,6 +79,15 @@ final case class Snapshot(
       s"Snapshot '$name' schema contains duplicate field id $fieldId: ${fields.map(_.name).mkString(", ")}"
     )
   }
+
+  /** Catalog JSON can describe an external mapping without sending its
+    * connection settings to executors. Explicit schema bytes keep their
+    * protobuf metadata.
+    */
+  def isExternalCollection: Boolean =
+    catalogHasExternalMapping || schema.externalSource.nonEmpty || schema.externalSpec.nonEmpty ||
+      schema.fields.exists(_.externalField.nonEmpty) ||
+      schema.structArrayFields.exists(_.fields.exists(_.externalField.nonEmpty))
 
   /** The schema as the bytes every `SegmentReadTask` carries. */
   def schemaBytes: Array[Byte] = schema.toByteArray

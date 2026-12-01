@@ -15,7 +15,8 @@ final case class Segment(
     indexes: SegmentIndexes = SegmentIndexes.Unknown,
     statistics: SegmentStatistics = SegmentStatistics.Unknown,
     isDeleteOnly: Boolean = false,
-    channelName: String = ""
+    channelName: String = "",
+    isSorted: Boolean = false
 ) {
 
   /** L0 segments carry only deletes, including when they have a V3 manifest. */

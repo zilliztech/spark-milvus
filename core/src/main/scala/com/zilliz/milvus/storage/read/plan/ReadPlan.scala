@@ -99,7 +99,8 @@ object ReadPlan extends Logging {
             // A snapshot that lists manifests alone states no row count; the
             // manifest read for the delete files states one.
             snapshotRows = seg.rows.orElse(deletes.v3Rows.get(seg.id)),
-            limits = limits
+            limits = limits,
+            isSorted = seg.isSorted
           )
         )
       }
