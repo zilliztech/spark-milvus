@@ -65,7 +65,8 @@ case class SnapshotSegmentEntry(
     deltaLogFiles: Seq[FieldBinlogEntry],
     statsLogFiles: Seq[FieldBinlogEntry] = Seq.empty,
     indexFiles: Option[Vector[IndexFileEntry]] = None,
-    channelName: String = ""
+    channelName: String = "",
+    isSorted: Boolean = false
 )
 
 /** Decoder for the per-segment AVRO records a Milvus snapshot lists in its
@@ -314,6 +315,7 @@ object SnapshotSegmentReader extends com.zilliz.milvus.storage.Logging {
     )
       .foreach(field(schema, _, Schema.Type.LONG, root))
     field(schema, "channel_name", Schema.Type.STRING, root)
+    optional(schema, "is_sorted", Schema.Type.BOOLEAN, root)
     Seq("binlog_files", "deltalog_files", "statslog_files").foreach { name =>
       val group = array(schema, name, Schema.Type.RECORD, root)
       val path = s"$root.$name[]"
@@ -385,7 +387,9 @@ object SnapshotSegmentReader extends com.zilliz.milvus.storage.Logging {
       deltaLogFiles = projectFieldBinlogs(rec.get("deltalog_files")),
       statsLogFiles = projectFieldBinlogs(rec.get("statslog_files")),
       indexFiles = Some(projectIndexes(rec.get("index_files"))),
-      channelName = asString(rec.get("channel_name"))
+      channelName = asString(rec.get("channel_name")),
+      isSorted = rec.getSchema.getField("is_sorted") != null &&
+        rec.get("is_sorted") == java.lang.Boolean.TRUE
     )
   }
 

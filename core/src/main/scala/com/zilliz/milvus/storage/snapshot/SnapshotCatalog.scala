@@ -250,7 +250,12 @@ object SnapshotCatalog extends Logging {
       try
         Right(
           attachSegmentMetadata(value, metadata, entries, endpoint)
-            .copy(id = Option(info.id).filter(_ > 0L), layout = metadata.layout)
+            .copy(
+              id = Option(info.id).filter(_ > 0L),
+              layout = metadata.layout,
+              catalogHasExternalMapping =
+                metadata.collection.schema.isExternalCollection
+            )
         )
       catch { case NonFatal(error) => Left(error) }
     }
@@ -382,7 +387,8 @@ object SnapshotCatalog extends Logging {
         rows = Some(entry.numOfRows),
         indexes = indexes,
         isDeleteOnly = entry.segmentLevel == L0SegmentLevel,
-        channelName = entry.channelName
+        channelName = entry.channelName,
+        isSorted = entry.isSorted
       )
     }
     snapshot.copy(

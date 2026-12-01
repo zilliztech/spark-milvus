@@ -184,14 +184,51 @@ class SnapshotCatalogTest extends AnyFunSuite {
     )
   }
 
+  test("catalog snapshots retain external collection markers on the driver") {
+    withDir { dir =>
+      val base = snapshotJson("source", 100L)
+      val field = "\"fieldID\": 101"
+      val schema = "\"name\": \"c\""
+      val variants = Seq(
+        base -> false,
+        base.replace(
+          schema,
+          s"""$schema, "external_source":"s3://bucket/data" """
+        ) -> true,
+        base.replace(
+          schema,
+          s"""$schema, "external_spec":"test-spec" """
+        ) -> true,
+        base.replace(field, s"""$field, "external_field":"vec" """) -> true,
+        base.replace(
+          schema,
+          s"""$schema, "struct_array_fields":[{"external_field":"outer"}] """
+        ) -> true,
+        base.replace(
+          schema,
+          s"""$schema, "structArrayFields":[{"fields":[{"externalField":"inner"}]}] """
+        ) -> true
+      )
+      variants.foreach { case (json, expected) =>
+        writeSingleSegmentSnapshot(dir, "snapshot.json", json)
+        val snapshot = catalog(dir).read("snapshot.json")
+        assert(snapshot.isExternalCollection == expected)
+        assert(
+          snapshot.schema.externalSource.isEmpty && snapshot.schema.externalSpec.isEmpty
+        )
+      }
+    }
+  }
+
   test("snapshot index definitions and exact segment builds reach read tasks") {
     withDir { dir =>
       val index = SnapshotSegmentFixture.index()
       writeAvro(
         dir,
         avroKey,
-        SnapshotSegmentFixture.encode(indexes =
-          Vector(
+        SnapshotSegmentFixture.encode(
+          isSorted = true,
+          indexes = Vector(
             index.copy(filePaths = index.filePaths.map("s3a://bucket/" + _))
           )
         )
@@ -226,6 +263,7 @@ class SnapshotCatalogTest extends AnyFunSuite {
         applyDeletes = false,
         neededFieldIds = Seq(100L)
       )
+      assert(segment.isSorted && plan.specs.head.isSorted)
       assert(plan.specs.head.indexes == segment.indexes)
       assert(plan.specs.head.readVersionOrLatest == 7L)
       assert(plan.specs.head.snapshotRows.contains(2L))
