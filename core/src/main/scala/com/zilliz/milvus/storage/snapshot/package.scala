@@ -10,7 +10,8 @@ package com.zilliz.milvus.storage
   * manifest references carry a nonnegative 64-bit version; version zero
   * describes the initial empty state, and latest-version references are not
   * fixed snapshots. It requires snapshot format version 4 or 6, including for
-  * empty snapshots. Legacy storage formats are rejected before planning.
+  * empty snapshots. Data segments use V3 storage. A delete-only L0 segment with
+  * storage version 0 carries its delta-log references in its Avro record.
   * Segment roles and source channels survive materialization; L0 segments
   * remain delete sources through scan pruning. The Milvus-allocated snapshot id
   * and the collection schema version are kept, so that a row identity can be

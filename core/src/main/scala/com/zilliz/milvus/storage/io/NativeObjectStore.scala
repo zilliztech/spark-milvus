@@ -34,6 +34,21 @@ final class NativeObjectStore private (
     else if (key.isEmpty) rootPath
     else rootPath + "/" + key
 
+  /** Resolve a reference supplied by metadata under the local storage mount,
+    * accounting for symbolic links before opening it on this executor.
+    */
+  private[storage] def checkLocalReadRoot(key: String, scope: String): Unit =
+    if (local) {
+      val root = Paths.get(rootPath).toAbsolutePath.normalize()
+      val file = root.resolve(down(key)).toFile.getCanonicalFile.toPath
+      val mounted = root.toFile.getCanonicalFile.toPath
+      val scoped = root.resolve(down(scope)).toFile.getCanonicalFile.toPath
+      require(
+        scoped.startsWith(mounted) && file != scoped && file.startsWith(scoped),
+        s"object key is outside the local storage root: $key"
+      )
+    }
+
   override def readAll(key: String): Array[Byte] =
     active.readFileAll(down(key))
 

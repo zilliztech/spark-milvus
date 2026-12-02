@@ -238,6 +238,10 @@ object SegmentReader {
         task.segmentId,
         allocator
       )
+    case SegmentLayout.NoData =>
+      throw new IllegalArgumentException(
+        "a delete-only segment cannot be opened as data"
+      )
     case physical: SegmentLayout.PhysicalColumnGroups =>
       openColumnGroups(
         physical.groups,

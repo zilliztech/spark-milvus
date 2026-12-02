@@ -46,7 +46,9 @@ object SnapshotSegmentFixture {
       statsLogs: Seq[FieldBinlogEntry] = Seq.empty,
       segmentLevel: Long = 2L,
       channelName: String = "",
-      isSorted: Boolean = false
+      isSorted: Boolean = false,
+      deltaLogs: Seq[FieldBinlogEntry] = Seq.empty,
+      insertLogs: Seq[FieldBinlogEntry] = Seq.empty
   ): Array[Byte] = {
     val schema = SnapshotSegmentSchema.schemaFor(version)
     val record = empty(schema).asInstanceOf[GenericRecord]
@@ -57,28 +59,32 @@ object SnapshotSegmentFixture {
     record.put("channel_name", channelName)
     record.put("num_of_rows", rows)
     record.put("storage_version", storageVersion)
-    val fieldBinlogSchema =
-      schema.getField("statslog_files").schema.getElementType
-    val binlogSchema =
-      fieldBinlogSchema.getField("binlogs").schema.getElementType
-    record.put(
-      "statslog_files",
-      statsLogs.map { fieldLog =>
-        val value = empty(fieldBinlogSchema).asInstanceOf[GenericRecord]
-        value.put("field_id", fieldLog.slotFieldId)
-        value.put(
-          "binlogs",
-          fieldLog.binlogs.map { log =>
-            val binlog = empty(binlogSchema).asInstanceOf[GenericRecord]
-            binlog.put("log_id", log.logId)
-            binlog.put("log_path", log.logPath)
-            binlog.put("entries_num", log.entriesNum)
-            binlog
-          }.asJava
-        )
-        value
-      }.asJava
-    )
+    def putLogs(field: String, logs: Seq[FieldBinlogEntry]): Unit = {
+      val fieldBinlogSchema = schema.getField(field).schema.getElementType
+      val binlogSchema =
+        fieldBinlogSchema.getField("binlogs").schema.getElementType
+      record.put(
+        field,
+        logs.map { fieldLog =>
+          val value = empty(fieldBinlogSchema).asInstanceOf[GenericRecord]
+          value.put("field_id", fieldLog.slotFieldId)
+          value.put(
+            "binlogs",
+            fieldLog.binlogs.map { log =>
+              val binlog = empty(binlogSchema).asInstanceOf[GenericRecord]
+              binlog.put("log_id", log.logId)
+              binlog.put("log_path", log.logPath)
+              binlog.put("entries_num", log.entriesNum)
+              binlog
+            }.asJava
+          )
+          value
+        }.asJava
+      )
+    }
+    putLogs("statslog_files", statsLogs)
+    putLogs("deltalog_files", deltaLogs)
+    putLogs("binlog_files", insertLogs)
     val indexSchema = schema.getField("index_files").schema.getElementType
     record.put(
       "index_files",

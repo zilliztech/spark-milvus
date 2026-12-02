@@ -106,6 +106,11 @@ final case class SegmentReadTask(
     isSorted: Boolean = false
 ) extends Serializable {
 
+  require(
+    layout != SegmentLayout.NoData,
+    "a delete-only segment cannot be a data task"
+  )
+
   /** True when this partition has to evaluate deletes at all. A reader checks
     * this before pulling the primary-key and timestamp columns it would
     * otherwise not need, which is what makes deletes cost column pruning.
@@ -127,8 +132,8 @@ final case class SegmentReadTask(
     * names none (a column-group layout has no manifest at all).
     */
   def readVersionOrLatest: Long = layout match {
-    case SegmentLayout.Manifest(_, version)    => version
-    case _: SegmentLayout.PhysicalColumnGroups => -1L
+    case SegmentLayout.Manifest(_, version) => version
+    case _                                  => -1L
   }
 
   /** Every data file this partition will open, for logging and for the plan's
@@ -136,9 +141,9 @@ final case class SegmentReadTask(
     * manifest and only the native library has read it.
     */
   def dataFiles: Seq[String] = layout match {
-    case SegmentLayout.Manifest(_, _) => Seq.empty
     case physical: SegmentLayout.PhysicalColumnGroups =>
       physical.groups.flatMap(_.filePaths)
+    case _ => Seq.empty
   }
 
   /** Physical rows recorded by the snapshot, or by its column groups when the
@@ -149,9 +154,9 @@ final case class SegmentReadTask(
     * delivered: a short read has to be an error, not a short DataFrame.
     */
   def expectedRows: Option[Long] = snapshotRows.orElse(layout match {
-    case SegmentLayout.Manifest(_, _) => scala.None
     case physical: SegmentLayout.PhysicalColumnGroups =>
       physical.groups.headOption.map(_.fileRowCounts.sum)
+    case _ => scala.None
   })
 
   /** A complete physical row count that can bound an encoded row address. An

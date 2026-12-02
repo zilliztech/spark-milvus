@@ -223,7 +223,15 @@ object SnapshotCatalog extends Logging {
           }
         }
       } catch { case NonFatal(error) => return Left(error) }
-    val unsupported = entries.filter(_.storageVersion != 3L)
+    val hasV3Data = entries.exists(e =>
+      e.storageVersion == 3L && e.segmentLevel != L0SegmentLevel
+    )
+    val unsupported = entries.filterNot(e =>
+      e.storageVersion == 3L || (hasV3Data && e.storageVersion == 0L &&
+        e.segmentLevel == L0SegmentLevel && e.binlogFiles.forall(
+          _.binlogs.isEmpty
+        ))
+    )
     if (unsupported.nonEmpty)
       return bad(
         "public snapshot reads require Storage V3; unsupported segment(s): " +
@@ -300,12 +308,14 @@ object SnapshotCatalog extends Logging {
       )
     }
     val describedIds = snapshot.segments.iterator.map(_.id).toSet
-    val unlocated = bySegment.keySet.diff(describedIds)
+    val manifestIds =
+      entries.filter(_.storageVersion == 3L).map(_.segmentId).toSet
+    val unlocated = manifestIds.diff(describedIds)
     require(
       unlocated.isEmpty,
       s"snapshot segment Avro records have no V3 manifest location: ${unlocated.toSeq.sorted.mkString(", ")}"
     )
-    val undescribed = describedIds.diff(bySegment.keySet)
+    val undescribed = describedIds.diff(manifestIds)
     require(
       undescribed.isEmpty,
       s"V3 manifest locations have no snapshot segment Avro records: ${undescribed.toSeq.sorted.mkString(", ")}"
@@ -391,8 +401,29 @@ object SnapshotCatalog extends Logging {
         isSorted = entry.isSorted
       )
     }
+    val avroL0 = entries.filter(_.storageVersion == 0L).map { entry =>
+      require(
+        entry.segmentId > 0L && entry.numOfRows >= 0L &&
+          entry.partitionId >= -1L && entry.channelName.trim.nonEmpty,
+        s"invalid L0 segment identity, row count or scope for ${entry.segmentId}"
+      )
+      val files = entry.deltaLogFiles.flatMap(_.binlogs).map { log =>
+        val key = l0DeleteKey(snapshot, log.logPath, endpoint)
+        DeltaLogFile(log.logId, key, log.entriesNum)
+      }
+      Segment(
+        entry.segmentId,
+        entry.partitionId,
+        0,
+        Some(entry.numOfRows),
+        SegmentLayout.NoData,
+        DeleteFiles.AvroBinlogs(files),
+        isDeleteOnly = true,
+        channelName = entry.channelName
+      )
+    }
     snapshot.copy(
-      segments = segments,
+      segments = segments ++ avroL0,
       indexes = definitions,
       buildIds = metadata.buildIds
     )
@@ -531,6 +562,64 @@ object SnapshotCatalog extends Logging {
       )
     }
   }
+
+  /** Resolve an Avro deletion log in the catalog's storage namespace. A
+    * standard DataCoord catalog path also establishes the root of that
+    * namespace.
+    */
+  private def l0DeleteKey(
+      snapshot: Snapshot,
+      path: String,
+      endpoint: String
+  ): String = {
+    val located = StoragePath.parseMilvus(path, snapshot.bucket, endpoint)
+    require(
+      located.bucket == snapshot.bucket,
+      s"L0 delete log in a different bucket: $path"
+    )
+    val key = located.key
+    val parts = key.stripPrefix("/").split("/", -1).toVector
+    require(
+      !path.exists(c => c.isControl || c == '\\' || c == '?' || c == '#') &&
+        !key.contains('%') && parts.forall(p =>
+          p.nonEmpty && p != "." && p != ".." && !p.contains(':')
+        ),
+      s"invalid L0 delete log path: $path"
+    )
+    val root = deleteLogRoot(snapshot, endpoint)
+    if (key.startsWith("/"))
+      require(
+        root.startsWith("/") && key.startsWith(root + "/"),
+        s"absolute L0 delete log outside snapshot root '$root': $path"
+      )
+    else if (root.nonEmpty && !root.startsWith("/"))
+      require(
+        key.startsWith(root + "/"),
+        s"L0 delete log outside snapshot root '$root': $path"
+      )
+    key
+  }
+
+  private[storage] def deleteLogRoot(
+      snapshot: Snapshot,
+      endpoint: String
+  ): String =
+    snapshot.origin match {
+      case SnapshotOrigin.Catalog(location) =>
+        val catalog = metadataLocation(location, snapshot.bucket, endpoint).key
+        val components = catalog.split("/", -1).toVector
+        components match {
+          case prefix :+ "snapshots" :+ collection :+ "metadata" :+ _ =>
+            require(
+              collection == snapshot.collectionId.toString,
+              s"snapshot collection does not match its catalog location: $location"
+            )
+            prefix.mkString("/")
+          case prefix :+ "snapshots" :+ _ => prefix.mkString("/")
+          case _ => components.dropRight(1).mkString("/")
+        }
+      case _ => ""
+    }
 
   /** A path as the key the native reader takes, relative to `bucket`. */
   private def keyIn(

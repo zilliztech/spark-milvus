@@ -58,13 +58,16 @@ before executor tasks are serialized. Reader factories carry presentation
 options; each segment task binds its storage identity.
 
 A valid empty snapshot keeps its schema and returns zero rows. Missing required
-identity, timestamp or schema, and declared segments without V3 manifests, are
-rejected. Each Spark partition reads one data segment through its pinned V3
-manifest. On the default live read, the driver sends delete-file descriptors
-and each executor applies the applicable segment-local and L0 deletes by
+identity, timestamp or schema fails planning. Each data segment requires a
+pinned V3 manifest and is read in its own Spark partition. On a live read, the
+driver sends delete-file descriptors to the executors. The executors apply
+segment-local and L0 deletes by
 primary key and timestamp. L0 deletes apply within their source channel and
-partition, with partition `-1` covering all partitions of that channel. A
-physical read skips delete filtering and returns all stored rows. An unreadable
+partition, with partition `-1` covering all partitions of that channel.
+Milvus may store an L0 segment with `storage_version=0` alongside V3 data.
+For a delete-only L0 of this kind, the reader uses the delta logs listed in
+the segment Avro record in the snapshot. A physical read skips delete filtering
+and returns all stored rows. An unreadable
 required file or a segment yielding fewer rows than its declared count fails
 the task.
 
@@ -138,11 +141,11 @@ snapshot. An Avro manifest with no records is invalid; one record with empty
 fields is valid, including an L0 manifest with no column groups.
 
 The snapshot file supplies segment Avro records for the segment level,
-partition, source channel, row count and persisted index metadata. Missing,
-duplicate or unmatched segment records fail during planning, before segment
-selection can hide an L0 record. Existing callers using a nonempty explicit
-manifest list must switch to `milvus.snapshot.path`: a list of storage
-manifests alone cannot identify L0 segments or their delete scope.
+partition, source channel, row count and persisted index metadata. Every V3
+manifest mapping must match one Avro record. A delete-only L0 with
+`storage_version=0` has its own Avro record and no V3 manifest mapping.
+These checks run before segment selection. Use `milvus.snapshot.path` for a
+nonempty snapshot so the reader can identify L0 segments and their delete scope.
 Each field in the snapshot schema must have a unique physical field ID.
 Readers and column replacement validate this even when the caller supplies
 a Spark schema. Field names, types and selection must match the fixed input.

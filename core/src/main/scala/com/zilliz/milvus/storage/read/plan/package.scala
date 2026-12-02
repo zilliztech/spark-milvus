@@ -23,14 +23,15 @@ package com.zilliz.milvus.storage.read
   * can retain their physical column descriptions in the same pass; it never
   * decodes delete rows. The executor does that through
   * `core.read.exec.DeletePlans`. What only Spark knows stays in `spark.read`.
-  * L0 manifests contribute deletes to data segments of the same source channel
-  * and partition (or all partitions), never data tasks. The resolved overlay is
-  * keyed by each data segment. Disabled deletes leave L0 manifests unopened and
-  * pin only the data segments. A pinned version zero describes the initial
-  * empty state: listing requires no storage access and planning produces no
-  * data task. A positive snapshot row count contradicting that state fails
-  * explicitly. Internal unpinned versions must be resolved before data tasks
-  * are built.
+  * L0 delete files come from pinned V3 manifests or from storage-version-0
+  * segment Avro records. They apply to data segments in the same source channel
+  * and partition, with partition -1 matching every partition in that channel.
+  * The resolved overlay is keyed by each data segment. Disabled deletes leave
+  * L0 manifests unopened and pin only the data segments. A pinned version zero
+  * describes the initial empty state: listing requires no storage access and
+  * planning produces no data task. A positive snapshot row count contradicting
+  * that state fails explicitly. Internal unpinned versions must be resolved
+  * before data tasks are built.
   *
   * `Partitioner` is not here. One segment per partition is the only strategy,
   * and a trait with a single implementation and no second caller would be

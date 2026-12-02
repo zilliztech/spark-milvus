@@ -145,6 +145,10 @@ object ColumnBinding {
       partition: MilvusInputPartition,
       schema: StructType
   ): ColumnBinding = partition.task.layout match {
+    case SegmentLayout.NoData =>
+      throw new IllegalArgumentException(
+        "a delete-only segment has no data columns"
+      )
     case SegmentLayout.Manifest(_, _) => V3ColumnBinding(partition.task, schema)
     case _: SegmentLayout.PhysicalColumnGroups =>
       PhysicalColumnBinding(partition.task, schema)

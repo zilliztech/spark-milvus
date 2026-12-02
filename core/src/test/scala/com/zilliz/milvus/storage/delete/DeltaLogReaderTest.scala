@@ -64,6 +64,33 @@ class DeltaLogReaderTest extends AnyFunSuite with Matchers {
     error.getMessage should include("bare Parquet")
   }
 
+  test("Avro L0 logs decode delete events but reject insert events") {
+    val pk = FieldSchema(name = "id", dataType = DataType.Int64)
+    val parquet = Files.readAllBytes(
+      Paths.get("core/src/test/data/v3-delta-469093182140298464.parquet")
+    )
+    def envelope(eventType: Int): Array[Byte] =
+      BinlogFixture.encode(
+        parquet,
+        dataType = DataType.Int64.value,
+        extras = """{"version":"MULTI_FIELD"}""",
+        eventType = eventType
+      )
+
+    val deletedAt = 469093213902995459L
+    val plan = DeltaLogReader
+      .decodeL0Binlog(envelope(2), pk, "delta_log/7")
+      .fold(throw _, identity)
+    plan.containsLongPk(9L, deletedAt - 1L) shouldBe true
+    plan.containsLongPk(9L, deletedAt) shouldBe false
+    val error = DeltaLogReader
+      .decodeL0Binlog(envelope(1), pk, "delta_log/7")
+      .left
+      .toOption
+      .get
+    error.getMessage should include("delta_log/7")
+  }
+
   test(
     "delete file loading rejects legacy envelopes instead of returning deleted rows"
   ) {

@@ -21,13 +21,18 @@ import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.BeforeAndAfterAll
 
 import com.zilliz.milvus.jni.storage.NativeStorageLibrary
+import com.zilliz.milvus.storage.codec.BinlogFixture
+import com.zilliz.milvus.storage.delete.DeltaLogReader
 import com.zilliz.milvus.storage.manifest.{
+  BinlogEntry,
+  FieldBinlogEntry,
   SnapshotSegmentFixture,
   SnapshotSegmentSchema
 }
 import com.zilliz.spark.connector.options.MilvusOption
 import com.zilliz.spark.connector.testkit.LocalMilvusCollection
 import com.zilliz.spark.connector.types.RowIdentity
+import io.milvus.grpc.schema.{DataType, FieldSchema}
 
 /** Public file reads against frozen V3 data. Every destructive case changes
   * only a temporary copy; no writer or online service prepares it.
@@ -482,6 +487,136 @@ class V3ReadContractTest extends AnyFunSuite with BeforeAndAfterAll {
         val narrowed = live.where("_partition_id = 20")
         assert(ids(narrowed) == expectedAll)
       }
+    }
+  }
+
+  private def parquetBytes(
+      root: Path,
+      name: String,
+      frame: DataFrame
+  ): Array[Byte] = {
+    val dir = root.resolve(name)
+    frame.coalesce(1).write.parquet(dir.toString)
+    val files = Files.newDirectoryStream(dir, "*.parquet")
+    try Files.readAllBytes(files.iterator().next())
+    finally files.close()
+  }
+
+  test(
+    "a fixed V3 snapshot replays Avro-only L0 deletes with manifest deletes"
+  ) {
+    fixture { (root, options) =>
+      val session = spark
+      import session.implicits._
+
+      // Segment 30 inherits its V3 L0 delete; 31 keeps its own V3 delete.
+      addL0(root, -1L, "source-channel")
+      segmentMetadata(root, 31L)(_.put("channel_name", "other-channel"))
+      val singleField = BinlogFixture.encode(
+        parquetBytes(
+          root,
+          "single-field",
+          Seq("""{"pk":3003,"ts":101,"pkType":5}""", "3103,101", "3001,100")
+            .toDF("delta")
+        ),
+        dataType = DataType.String.value,
+        extras = "{}",
+        eventType = 2
+      )
+      val multiField = BinlogFixture.encode(
+        parquetBytes(
+          root,
+          "multi-field",
+          Seq(3104L -> 101L, 3004L -> 101L).toDF("pk", "ts")
+        ),
+        dataType = DataType.Int64.value,
+        extras = """{"version":"MULTI_FIELD"}""",
+        eventType = 2
+      )
+      def addAvroL0(
+          id: Long,
+          partition: Long,
+          channel: String,
+          bytes: Array[Byte],
+          rows: Long
+      ): Unit = {
+        val key = s"files/delta_log/10/$partition/$id/7"
+        val log = root.resolve(key)
+        Files.createDirectories(log.getParent)
+        Files.write(log, bytes)
+        val path = s"files/snapshots/10/manifests/1/$id.avro"
+        Files.write(
+          root.resolve(path),
+          SnapshotSegmentFixture.encode(
+            segmentId = id,
+            partitionId = partition,
+            rows = 0L,
+            storageVersion = 0L,
+            segmentLevel = 1L,
+            channelName = channel,
+            deltaLogs =
+              Seq(FieldBinlogEntry(0L, Seq(BinlogEntry(7L, key, rows))))
+          )
+        )
+        metadata(root)(_.withArray("manifest_list").add(path))
+      }
+      addAvroL0(42L, -1L, "source-channel", singleField, 3L)
+      addAvroL0(43L, 20L, "other-channel", multiField, 2L)
+      addAvroL0(44L, 21L, "other-channel", singleField, 3L)
+
+      val namedKey = "files/snapshots/current.json"
+      Files.copy(root.resolve("snapshot.json"), root.resolve(namedKey))
+      val named = options.updated(MilvusOption.SnapshotPath, namedKey)
+      val snapshot = read(named)
+      assert(ids(snapshot) == liveIds.filterNot(Set(3003L, 3104L)))
+      assert(
+        ids(snapshot.where("_segment_id = 31")) == liveIds
+          .filter(_ >= 3100L)
+          .filterNot(_ == 3104L)
+      )
+      val physical =
+        options + (MilvusOption.ReadMode -> MilvusOption.ReadModePhysical)
+      assert(
+        ids(read(physical)) == ((3000L until 3008L) ++ (3100L until 3108L))
+      )
+      val key = "files/delta_log/10/-1/42/7"
+      val selectedLog = root.resolve(key)
+      // The named snapshot owns files/. A link resolving outside that prefix
+      // must fail even when it points to a valid copy of the selected log.
+      val other = Files.move(selectedLog, root.resolve("other-log"))
+      Files.createSymbolicLink(selectedLog, other)
+      failsWithFile(key) { ids(read(named)) }
+    }
+  }
+
+  test("single-field L0 deletes preserve string keys and exact timestamps") {
+    fixture { (root, _) =>
+      val session = spark
+      import session.implicits._
+      val ts = 469093213902995459L
+      val rows =
+        Seq(s"""{"pk":"east,west","ts":$ts,"pkType":21}""").toDF("delta")
+      val bytes = BinlogFixture.encode(
+        parquetBytes(root, "string-keys", rows),
+        dataType = DataType.String.value,
+        extras = "{}",
+        eventType = 2
+      )
+      val pk = FieldSchema(name = "key", dataType = DataType.VarChar)
+      val plan = DeltaLogReader
+        .decodeL0Binlog(bytes, pk, "delta_log/8")
+        .fold(throw _, identity)
+      assert(plan.containsStringPk("east,west", ts - 1L))
+      assert(!plan.containsStringPk("east,west", ts))
+      assert(
+        DeltaLogReader
+          .decodeL0Binlog(
+            bytes,
+            pk.copy(dataType = DataType.Int64),
+            "delta_log/8"
+          )
+          .isLeft
+      )
     }
   }
 
