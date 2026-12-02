@@ -11,6 +11,8 @@ import org.scalatest.funsuite.AnyFunSuite
 
 import com.zilliz.milvus.storage.io.{LocalObjectStore, ObjectStore}
 import com.zilliz.milvus.storage.manifest.{
+  BinlogEntry,
+  FieldBinlogEntry,
   SnapshotSegmentEntry,
   SnapshotSegmentFixture
 }
@@ -352,37 +354,91 @@ class SnapshotCatalogTest extends AnyFunSuite {
     }
   }
 
-  test(
-    "legacy L0 Avro entries are rejected by the V3 reader"
-  ) {
+  test("an Avro-only version 0 L0 containing insert files is rejected") {
     withDir { dir =>
+      writeAvro(
+        dir,
+        avroKey,
+        SnapshotSegmentFixture.encode(channelName = "source")
+      )
       val key = "files/snapshots/10/manifests/1/41.avro"
       writeAvro(
         dir,
         key,
         SnapshotSegmentFixture.encode(
-          version = 4,
           segmentId = 41L,
-          partitionId = -1L,
-          rows = 0L,
+          partitionId = 20L,
+          rows = 1L,
           storageVersion = 0L,
-          segmentLevel = 1L
+          segmentLevel = 1L,
+          channelName = "source",
+          insertLogs = Seq(
+            FieldBinlogEntry(
+              100L,
+              Seq(BinlogEntry(7L, "files/insert_log/10/20/41/100/7", 1L))
+            )
+          )
         )
       )
       write(
         dir,
         "snapshot.json",
-        snapshotJson("with-l0", 100L).replace(
+        snapshotJson("bad-l0", 100L).replace(
           "\"manifest_list\": []",
-          "\"manifest_list\": [\"" + key + "\"]"
+          s""""manifest_list": ["$avroKey","$key"]"""
         )
       )
-      val missing =
+      val error =
         intercept[IllegalArgumentException](catalog(dir).read("snapshot.json"))
-      assert(
-        missing.getMessage.contains("public snapshot reads require Storage V3")
-      )
+      assert(error.getMessage.contains("41"))
+    }
+  }
 
+  test("Avro-only L0 logs must belong to the source bucket and snapshot root") {
+    withDir { dir =>
+      writeAvro(
+        dir,
+        avroKey,
+        SnapshotSegmentFixture.encode(channelName = "source")
+      )
+      val l0Key = "files/snapshots/10/manifests/1/41.avro"
+      val canonical = "files/snapshots/10/metadata/1.json"
+      val json = snapshotJson("foreign-log", 100L).replace(
+        "\"manifest_list\": []",
+        s""""manifest_list": ["$avroKey","$l0Key"]"""
+      )
+      write(dir, canonical, json)
+      write(dir, "snapshot.json", json)
+      for (
+        (metadataKey, bucket, key) <- Seq(
+          (
+            canonical,
+            "source-bucket",
+            "s3://different-bucket/files/delta_log/10/20/41/7"
+          ),
+          (canonical, "source-bucket", "files/../other/delta_log/10/20/41/7"),
+          (canonical, "source-bucket", "other/delta_log/10/20/41/7"),
+          ("snapshot.json", "", "/external/delta_log/10/20/41/7")
+        )
+      ) withClue(key) {
+        writeAvro(
+          dir,
+          l0Key,
+          SnapshotSegmentFixture.encode(
+            segmentId = 41L,
+            partitionId = 20L,
+            rows = 0L,
+            storageVersion = 0L,
+            segmentLevel = 1L,
+            channelName = "source",
+            deltaLogs = Seq(FieldBinlogEntry(0L, Seq(BinlogEntry(7L, key, 1L))))
+          )
+        )
+        val bound =
+          new SnapshotCatalog(new LocalObjectStore(dir.toString), bucket)
+        val error = intercept[IllegalArgumentException](bound.read(metadataKey))
+        assert(error.getMessage.contains("L0 delete log"))
+      }
     }
   }
 

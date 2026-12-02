@@ -10,6 +10,7 @@ import com.zilliz.milvus.storage.manifest.{
 }
 import com.zilliz.milvus.storage.path.StoragePath
 import com.zilliz.milvus.storage.snapshot.{
+  DeleteFiles,
   DeltaLogFile,
   SegmentLayout,
   Snapshot
@@ -105,7 +106,7 @@ object DeleteFileListing {
   ): Either[Throwable, DeleteFileListing] =
     try {
       require(
-        snapshot.segments.forall(_.storageVersion == 3),
+        snapshot.segments.forall(s => s.storageVersion == 3 || s.isAvroL0),
         "public reads require Storage V3 segments"
       )
       Right(
@@ -205,9 +206,12 @@ object DeleteFileListing {
               }
               samePartition && data.channelName == delta.channelName
             }
-            data.id -> applicable
-              .flatMap(delta => manifestFiles(delta.id))
-              .distinct
+            data.id -> applicable.flatMap { delta =>
+              delta.deletes match {
+                case DeleteFiles.AvroBinlogs(files) => files
+                case _                              => manifestFiles(delta.id)
+              }
+            }.distinct
           }
           .toMap
           .filter(_._2.nonEmpty)

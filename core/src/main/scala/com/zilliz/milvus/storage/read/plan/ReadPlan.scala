@@ -1,7 +1,17 @@
 package com.zilliz.milvus.storage.read.plan
 
-import com.zilliz.milvus.storage.snapshot.{SegmentLayout, Snapshot}
+import com.zilliz.milvus.storage.credential.StorageProperties
+import com.zilliz.milvus.storage.delete.{DeletePlan, DeltaLogReader}
+import com.zilliz.milvus.storage.io.{NativeObjectStore, ObjectStore}
+import com.zilliz.milvus.storage.snapshot.{
+  DeleteFiles,
+  DeltaLogFile,
+  SegmentLayout,
+  Snapshot,
+  SnapshotCatalog
+}
 import com.zilliz.milvus.storage.Logging
+import io.milvus.grpc.schema.FieldSchema
 
 /** A whole read: one [[SegmentReadTask]] per partition, plus what planning
   * already knows about the total.
@@ -33,6 +43,33 @@ final case class ReadPlan(specs: Seq[SegmentReadTask]) extends Serializable {
   */
 object ReadPlan extends Logging {
 
+  private final case class L0DeleteReader(
+      binlogs: Seq[DeltaLogFile],
+      parquet: Seq[DeltaLogFile],
+      root: String
+  ) extends DeleteSource.Reader {
+    override def read(
+        pk: FieldSchema,
+        bucket: String,
+        store: ObjectStore
+    ): DeletePlan = {
+      val manifestDeletes = DeltaLogReader
+        .loadDeletePlan(parquet, pk, bucket, store)
+        .fold(throw _, identity)
+      val l0 = binlogs.map { file =>
+        store match {
+          case native: NativeObjectStore =>
+            native.checkLocalReadRoot(file.logPath, root)
+          case _ => ()
+        }
+        DeltaLogReader
+          .decodeL0Binlog(store.readAll(file.logPath), pk, file.logPath)
+          .fold(throw _, identity)
+      }
+      DeletePlan.union(manifestDeletes +: l0)
+    }
+  }
+
   /** Plans V3 data and carries the fixed manifest versions and delete files
     * resolved on the driver. Properties are requested once for Storage V3.
     */
@@ -45,18 +82,33 @@ object ReadPlan extends Logging {
       limits: ReadLimits = ReadLimits.Default
   ): ReadPlan = {
     require(
-      snapshot.segments.forall(_.storageVersion == 3),
+      snapshot.segments.forall(s => s.storageVersion == 3 || s.isAvroL0),
       "public reads require Storage V3 segments"
     )
     val propertiesByVersion =
       collection.mutable.Map.empty[Int, Map[String, String]]
     def propertiesFor(version: Int): Map[String, String] =
       propertiesByVersion.getOrElseUpdate(version, properties(version))
+    val binlogs = snapshot.deleteOnlySegments.iterator
+      .flatMap(_.deletes match {
+        case DeleteFiles.AvroBinlogs(files) => files
+        case _                              => Seq.empty
+      })
+      .toSet
+    lazy val deleteRoot = SnapshotCatalog.deleteLogRoot(
+      snapshot,
+      propertiesFor(3).getOrElse(StorageProperties.Address, "")
+    )
     def deleteSourceFor(segmentId: Long): DeleteSource = {
       val files =
         if (applyDeletes) deletes.filesFor(segmentId)
         else Seq.empty
-      if (files.isEmpty) DeleteSource.None else DeleteSource.Files(files)
+      if (files.isEmpty) DeleteSource.None
+      else if (!files.exists(binlogs)) DeleteSource.Files(files)
+      else {
+        val (wrapped, parquet) = files.partition(binlogs)
+        DeleteSource.Deferred(L0DeleteReader(wrapped, parquet, deleteRoot))
+      }
     }
     val schemaBytes = snapshot.schemaBytes
 

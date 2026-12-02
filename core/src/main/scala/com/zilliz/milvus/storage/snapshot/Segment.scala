@@ -21,10 +21,18 @@ final case class Segment(
 
   /** L0 segments carry only deletes, including when they have a V3 manifest. */
   def hasData: Boolean = !isDeleteOnly && (layout match {
+    case SegmentLayout.NoData         => false
     case SegmentLayout.Manifest(_, _) => true
     case physical: SegmentLayout.PhysicalColumnGroups =>
       physical.groups.nonEmpty
   })
+
+  /** The only supported non-V3 segment contains deletion binlogs and no row
+    * data.
+    */
+  private[storage] def isAvroL0: Boolean =
+    storageVersion == 0 && isDeleteOnly && layout == SegmentLayout.NoData &&
+      deletes.isInstanceOf[DeleteFiles.AvroBinlogs]
 
 }
 
@@ -52,6 +60,9 @@ object SegmentStatistics {
 sealed trait SegmentLayout extends Serializable
 
 object SegmentLayout {
+
+  /** A delete-only segment without a data manifest. */
+  case object NoData extends SegmentLayout
 
   /** `storage_version = 3`: the native library reads the layout out of the
     * manifest at `basePath`.
@@ -95,6 +106,7 @@ object SegmentLayout {
       "physical output column names must not be blank"
     )
   }
+
 }
 
 /** Where a segment's delete files are. Two of the three states carry
@@ -105,6 +117,9 @@ object SegmentLayout {
 sealed trait DeleteFiles
 
 object DeleteFiles {
+
+  /** Storage V1 L0: the snapshot Avro lists immutable deletion binlogs. */
+  final case class AvroBinlogs(files: Seq[DeltaLogFile]) extends DeleteFiles
 
   /** The source confirmed there are no deletes. */
   case object Empty extends DeleteFiles

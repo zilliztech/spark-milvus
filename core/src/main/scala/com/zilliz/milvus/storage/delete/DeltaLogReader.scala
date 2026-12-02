@@ -4,6 +4,9 @@ import java.nio.charset.StandardCharsets
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
+import com.fasterxml.jackson.databind.ObjectMapper
+
+import com.zilliz.milvus.storage.codec.BinlogCodec
 import com.zilliz.milvus.storage.codec.BinlogCodec.{forEachRow, ParquetRow}
 import com.zilliz.milvus.storage.io.ObjectStore
 import com.zilliz.milvus.storage.path.StoragePath
@@ -31,6 +34,98 @@ object DeltaLogReader extends com.zilliz.milvus.storage.Logging {
     } catch {
       case NonFatal(e) => Left(e)
     }
+
+  private val mapper = new ObjectMapper()
+
+  /** Decode Milvus delete events from a Storage V1 L0 binlog. The writer's
+    * descriptor distinguishes multi-field Parquet from the older string rows.
+    */
+  def decodeL0Binlog(
+      bytes: Array[Byte],
+      pkField: FieldSchema,
+      path: String
+  ): Either[Throwable, DeletePlan] = try {
+    validatePkType(pkField)
+    val log = BinlogCodec.parse(bytes, path)
+    val version = Option(log.extras.get("version")).map(_.asText())
+    require(
+      version.forall(_ == "MULTI_FIELD"),
+      s"unsupported delete binlog version $version in $path"
+    )
+    val plans = log.events.map { event =>
+      require(
+        event.kind == 2,
+        s"unexpected event type ${event.kind} in delete binlog $path"
+      )
+      if (version.nonEmpty)
+        decodeParquet(event.payload, pkField, path).fold(throw _, identity)
+      else decodeTextDeletes(event.payload, pkField, path)
+    }
+    Right(DeletePlan.union(plans))
+  } catch { case NonFatal(e) => Left(e) }
+
+  private def decodeTextDeletes(
+      payload: Array[Byte],
+      pk: FieldSchema,
+      path: String
+  ): DeletePlan = {
+    val longs = mutable.HashMap.empty[Long, Long]
+    val strings = mutable.HashMap.empty[String, Long]
+    forEachRow(payload) { row =>
+      require(
+        row.columnCount == 1 && !row.isNull(0),
+        s"expected one delete record in $path"
+      )
+      val value = row.getString(0).trim
+      if (value.startsWith("{")) {
+        val record = mapper.readTree(value)
+        val key = record.path("pk")
+        val ts = record.path("ts")
+        val keyType = record.path("pkType")
+        require(
+          keyType.isIntegralNumber && keyType.canConvertToInt && keyType.intValue == pk.dataType.value &&
+            ts.isIntegralNumber && ts.canConvertToLong,
+          s"invalid primary key type or timestamp in delete binlog $path"
+        )
+        pk.dataType match {
+          case DataType.Int64 =>
+            require(
+              key.isIntegralNumber && key.canConvertToLong,
+              s"invalid Int64 primary key in $path"
+            )
+            val id = key.longValue
+            longs.update(
+              id,
+              math.max(longs.getOrElse(id, Long.MinValue), ts.longValue)
+            )
+          case DataType.VarChar =>
+            require(key.isTextual, s"invalid VarChar primary key in $path")
+            val id = key.textValue
+            strings.update(
+              id,
+              math.max(strings.getOrElse(id, Long.MinValue), ts.longValue)
+            )
+          case other =>
+            throw new IllegalArgumentException(
+              s"unsupported primary key $other in $path"
+            )
+        }
+      } else {
+        val pair = value.split(",", -1)
+        require(
+          pair.length == 2 && pk.dataType == DataType.Int64,
+          s"expected an Int64 pk,ts pair in $path"
+        )
+        val id = pair(0).trim.toLong
+        longs.update(
+          id,
+          math.max(longs.getOrElse(id, Long.MinValue), pair(1).trim.toLong)
+        )
+      }
+    }
+    if (pk.dataType == DataType.Int64) DeletePlan.fromLongPks(longs.toMap)
+    else DeletePlan.fromStringPks(strings.toMap)
+  }
 
   def loadDeletePlan(
       deltaLogs: Seq[DeltaLogFile],
