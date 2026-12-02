@@ -36,12 +36,21 @@ object V3ManifestReader {
       readVersion: Long,
       bucket: String,
       store: ObjectStore
+  ): Either[Throwable, ManifestFacts] =
+    load(basePath, readVersion, bucket, store, None)
+
+  private[storage] def load(
+      basePath: String,
+      readVersion: Long,
+      bucket: String,
+      store: ObjectStore,
+      inspect: Option[(Long, ManifestColumns.Collector)]
   ): Either[Throwable, ManifestFacts] = {
     if (readVersion == 0L) return Right(ManifestFacts(Seq.empty, Some(0L)))
     try {
       val at =
         StoragePath.parse(manifestFilePath(basePath, readVersion), bucket)
-      parse(store.readAll(at), basePath)
+      parse(store.readAll(at), basePath, inspect)
     } catch {
       case NonFatal(e) => Left(e)
     }
@@ -107,6 +116,13 @@ object V3ManifestReader {
   def parse(
       avroBytes: Array[Byte],
       basePath: String
+  ): Either[Throwable, ManifestFacts] =
+    parse(avroBytes, basePath, None)
+
+  private[manifest] def parse(
+      avroBytes: Array[Byte],
+      basePath: String,
+      inspect: Option[(Long, ManifestColumns.Collector)]
   ): Either[Throwable, ManifestFacts] = {
     try {
       val reader = new DataFileStream[GenericRecord](
@@ -116,9 +132,12 @@ object V3ManifestReader {
       try {
         require(reader.hasNext, "StorageV3 manifest has no record in Avro file")
         val rec = reader.next()
-        Right(
+        val facts =
           ManifestFacts(projectDeltaLogs(rec, basePath), projectRows(rec))
-        )
+        inspect.foreach { case (id, columns) =>
+          columns.inspect(id, avroBytes.length.toLong, reader, rec)
+        }
+        Right(facts)
       } finally {
         reader.close()
       }

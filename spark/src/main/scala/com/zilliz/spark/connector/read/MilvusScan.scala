@@ -23,6 +23,7 @@ import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import com.zilliz.milvus.storage.credential.StorageProperties
 import com.zilliz.milvus.storage.expr.PredicateExpr
 import com.zilliz.milvus.storage.io.ObjectStore
+import com.zilliz.milvus.storage.manifest.ManifestColumns
 import com.zilliz.milvus.storage.read.plan.{DeleteFileListing, ReadPlan}
 import com.zilliz.milvus.storage.schema.FieldMetadata
 import com.zilliz.milvus.storage.snapshot.Snapshot
@@ -62,6 +63,15 @@ class MilvusScan(
     snapshot.dataSegments.map(segment => segment.id -> segment.indexes)
   override def segmentPartitions(): Seq[MilvusInputPartition] =
     planInputPartitions().toSeq.map(_.asInstanceOf[MilvusInputPartition])
+
+  /** Column layouts requested on the builder, keyed by data segment for this
+    * pinned scan. Physical reads and scans without a request return no layout.
+    */
+  def listedManifestColumns: Map[Long, ManifestColumns] = synchronized {
+    planInputPartitions()
+    cachedColumns
+  }
+
   private val predicateSchema = Option(planningSchema).getOrElse(schema)
   private val runtimePrimaryKey =
     snapshot.primaryKeyField.filter(field =>
@@ -77,6 +87,17 @@ class MilvusScan(
 
   @transient private var runtimePrimaryKeyFilter: Option[PrimaryKeyFilter] =
     None
+  private var columnBytesLimit: Option[Long] = None
+  @transient private var cachedColumns: Map[Long, ManifestColumns] = Map.empty
+
+  private[read] def retainManifestColumns(maxBytes: Long): Unit = {
+    require(
+      cachedDeleteListing == null,
+      "Column inspection must be requested before planning"
+    )
+    columnBytesLimit = Some(maxBytes)
+  }
+
   @transient private var cachedDeleteListing: DeleteFileListing = null
   @transient private var cachedBloomPruner: PrimaryKeyBloomPruner = null
   @transient private var plannedPartitions: Array[InputPartition] = null
@@ -191,14 +212,16 @@ class MilvusScan(
     def listDeletes(
         store: ObjectStore,
         endpoint: String = ""
-    ): DeleteFileListing =
-      DeleteFileListing
+    ): DeleteFileListing = {
+      val columns = columnBytesLimit.map(new ManifestColumns.Collector(_))
+      val listing = DeleteFileListing
         .of(
           snapshot,
           applyDeletes = !physicalRead,
           bucket.getOrElse(""),
           store,
-          endpoint
+          endpoint,
+          columns
         )
         .fold(
           e =>
@@ -208,6 +231,9 @@ class MilvusScan(
             ),
           identity
         )
+      cachedColumns = columns.fold(Map.empty[Long, ManifestColumns])(_.result())
+      listing
+    }
     val primaryKeyFilter = effectivePrimaryKeyFilter
     val needsBloomStore =
       primaryKeyFilter.exists(_.values.nonEmpty) && cachedBloomPruner == null

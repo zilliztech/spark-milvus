@@ -3,7 +3,11 @@ package com.zilliz.milvus.storage.read.plan
 import scala.util.control.NonFatal
 
 import com.zilliz.milvus.storage.io.ObjectStore
-import com.zilliz.milvus.storage.manifest.{ManifestFacts, V3ManifestReader}
+import com.zilliz.milvus.storage.manifest.{
+  ManifestColumns,
+  ManifestFacts,
+  V3ManifestReader
+}
 import com.zilliz.milvus.storage.path.StoragePath
 import com.zilliz.milvus.storage.snapshot.{
   DeltaLogFile,
@@ -89,6 +93,16 @@ object DeleteFileListing {
       store: ObjectStore,
       endpoint: String = ""
   ): Either[Throwable, DeleteFileListing] =
+    of(snapshot, applyDeletes, bucket, store, endpoint, None)
+
+  private[zilliz] def of(
+      snapshot: Snapshot,
+      applyDeletes: Boolean,
+      bucket: String,
+      store: ObjectStore,
+      endpoint: String,
+      columns: Option[ManifestColumns.Collector]
+  ): Either[Throwable, DeleteFileListing] =
     try {
       require(
         snapshot.segments.forall(_.storageVersion == 3),
@@ -100,7 +114,8 @@ object DeleteFileListing {
           listDeleteFiles = applyDeletes && snapshot.primaryKeyField.nonEmpty,
           bucket,
           store,
-          endpoint
+          endpoint,
+          columns
         )
       )
     } catch { case NonFatal(e) => Left(e) }
@@ -110,7 +125,8 @@ object DeleteFileListing {
       listDeleteFiles: Boolean,
       bucket: String,
       store: ObjectStore,
-      endpoint: String
+      endpoint: String,
+      columns: Option[ManifestColumns.Collector]
   ): DeleteFileListing = {
     val segments =
       snapshot.v3Segments.filter(seg => listDeleteFiles || seg.hasData)
@@ -151,7 +167,13 @@ object DeleteFileListing {
           ManifestFacts(Seq.empty, scala.None)
         else
           V3ManifestReader
-            .load(basePath, readVersion, bucket, store)
+            .load(
+              basePath,
+              readVersion,
+              bucket,
+              store,
+              columns.filter(_ => seg.hasData).map(seg.id -> _)
+            )
             .fold(
               e =>
                 throw new IllegalStateException(

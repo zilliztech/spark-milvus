@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import scala.jdk.CollectionConverters._
 
-import org.apache.avro.file.DataFileWriter
+import org.apache.avro.file.{CodecFactory, DataFileWriter}
 import org.apache.avro.generic.{GenericData, GenericDatumWriter, GenericRecord}
 import org.apache.avro.Schema
 import org.scalatest.funsuite.AnyFunSuite
@@ -124,6 +124,35 @@ class V3ManifestReaderTest extends AnyFunSuite with Matchers {
       .toOption
       .get
       .rows shouldBe Some(12000L)
+  }
+
+  test(
+    "optional column inspection preserves required facts for uninspectable manifests"
+  ) {
+    def columns(codec: CodecFactory, limit: Long): ManifestColumns = {
+      val bytes = writeManifest(
+        Seq(("delete", 0, 1L)),
+        groups = Seq(Seq(0L -> 3L)),
+        codec = codec
+      )
+      val collector = new ManifestColumns.Collector(limit)
+      val result = V3ManifestReader
+        .parse(bytes, "segment", Some(30L -> collector))
+        .fold(throw _, identity)
+      result.rows shouldBe Some(3L)
+      result.deltaLogs.map(_.entriesNum) shouldBe Seq(1L)
+      collector.result()(30L)
+    }
+    columns(CodecFactory.nullCodec(), 1L) shouldBe ManifestColumns.ExceedsLimit
+    columns(
+      CodecFactory.deflateCodec(1),
+      Long.MaxValue
+    ) shouldBe ManifestColumns.Compressed
+    // This older writer's schema did not include the group format.
+    columns(
+      CodecFactory.nullCodec(),
+      Long.MaxValue
+    ) shouldBe ManifestColumns.Unavailable
   }
 
   test("one manifest record with empty fields is valid") {
@@ -338,7 +367,8 @@ class V3ManifestReaderTest extends AnyFunSuite with Matchers {
       deltaLogs: Seq[(String, Int, Long)],
       stats: Map[String, (Seq[String], Map[String, String])] = Map.empty,
       groups: Seq[Seq[(Long, Long)]] = Seq.empty,
-      includeRecord: Boolean = true
+      includeRecord: Boolean = true,
+      codec: CodecFactory = CodecFactory.nullCodec()
   ): Array[Byte] = {
     val deltaSchema = schema
       .getField("delta_logs")
@@ -395,6 +425,7 @@ class V3ManifestReaderTest extends AnyFunSuite with Matchers {
     val out = new ByteArrayOutputStream()
     val writer =
       new DataFileWriter[GenericRecord](new GenericDatumWriter[GenericRecord]())
+    writer.setCodec(codec)
     writer.create(schema, out)
     if (includeRecord) writer.append(rec)
     writer.close()
