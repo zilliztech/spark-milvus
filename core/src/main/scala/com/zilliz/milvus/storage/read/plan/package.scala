@@ -19,8 +19,9 @@ package com.zilliz.milvus.storage.read
   * per V3 data segment beyond the initial empty state, each with its `fs.*`
   * map, pinned manifest version, needed field ids, snapshot row count, exact
   * persisted index builds and applicable delete-file descriptors.
-  * `DeleteFileListing.of` opens V3 manifests on the driver only to list files;
-  * it never decodes delete rows. The executor does that through
+  * `DeleteFileListing.of` opens V3 manifests on the driver to list files and
+  * can retain their physical column descriptions in the same pass; it never
+  * decodes delete rows. The executor does that through
   * `core.read.exec.DeletePlans`. What only Spark knows stays in `spark.read`.
   * L0 manifests contribute deletes to data segments of the same source channel
   * and partition (or all partitions), never data tasks. The resolved overlay is

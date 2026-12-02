@@ -36,6 +36,7 @@ import com.zilliz.milvus.storage.io.{
   ObjectStore,
   ReadFixtures
 }
+import com.zilliz.milvus.storage.manifest.ManifestColumns
 import com.zilliz.milvus.storage.read.plan.{
   DeleteFileListing,
   DeleteSource,
@@ -1413,6 +1414,7 @@ class MilvusScanSnapshotTest extends AnyFunSuite {
       (Seq[Expression](Expressions.column("id")) ++
         selected.map(Expressions.literal)).toArray
     )
+    scan.retainManifestColumns(4L << 20)
     val contract: SegmentScan = scan
     val originalDescriptors = contract.segments
     def plannedSegmentIds(): Seq[Long] =
@@ -1424,12 +1426,22 @@ class MilvusScanSnapshotTest extends AnyFunSuite {
     assert(statisticsReads == 3)
     assert(manifestReads == 3)
 
+    val layouts = scan.listedManifestColumns
+    assert(layouts.keySet == Set(30L, 31L, 32L))
+    assert(layouts.values.forall {
+      case ManifestColumns.Available(groups) =>
+        groups.flatMap(_.columns).toSet == Set("100", "101", "102")
+      case _ => false
+    })
+    assert(manifestReads == 3)
+
     stored.clear()
     scan.filter(Array(in(202L, 303L)))
     assert(plannedSegmentIds() == Seq(31L))
     assert(storeOpens == 1)
     assert(statisticsReads == 3)
     assert(manifestReads == 3)
+    assert(scan.listedManifestColumns == layouts)
     val cached = scan.planInputPartitions()
     scan.filter(Array(in(202L, 303L)))
     assert(scan.planInputPartitions() eq cached)

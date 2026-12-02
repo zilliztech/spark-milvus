@@ -32,6 +32,15 @@ class MilvusScanBuilder(
     with SupportsPushDownLimit
     with Logging {
   private var currentSchema = schema
+  private var columnBytesLimit: Option[Long] = None
+
+  /** Keep the physical column descriptions from manifests this scan opens to
+    * list deletes. The limit applies to each uncompressed manifest.
+    */
+  def retainManifestColumns(maxBytes: Long): Unit = {
+    require(maxBytes > 0L, "Manifest inspection needs a positive byte limit")
+    columnBytesLimit = Some(maxBytes)
+  }
 
   // Spark only offers a limit when nothing above the scan would change the
   // row set: every filter pushed or none present. We take it per partition and
@@ -200,7 +209,7 @@ class MilvusScanBuilder(
       selectedIds.fold(snapshot)(snapshot.retainDataSegments)
     val readIds = neededFieldIds
     logInfo(s"Milvus field ids required by the scan: $readIds")
-    new MilvusScan(
+    val scan = new MilvusScan(
       currentSchema,
       options,
       selectedSnapshot,
@@ -209,5 +218,7 @@ class MilvusScanBuilder(
       planningSchema = availableSchema,
       neededFieldIds = readIds
     )
+    columnBytesLimit.foreach(scan.retainManifestColumns)
+    scan
   }
 }
