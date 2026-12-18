@@ -54,6 +54,75 @@ class StoragePropertiesTest extends AnyFunSuite with Matchers {
     out(UseIam) shouldBe "true"
   }
 
+  test("non-Azure providers strip both keys under IAM") {
+    Seq("aws", "gcp", "aliyun", "tencent").foreach { provider =>
+      val out = from(
+        remote ++ Map(
+          StorageProperties.CloudProvider -> provider,
+          UseIam -> "true"
+        )
+      )
+      out(StorageProperties.CloudProvider) shouldBe provider
+      out should not contain key(AccessKeyId)
+      out should not contain key(AccessKeyValue)
+      out(UseIam) shouldBe "true"
+    }
+  }
+
+  test(
+    "Azure requires and preserves storage account in fs.access_key_id under IAM"
+  ) {
+    val azureIam = Map(
+      StorageProperties.CloudProvider -> "azure",
+      BucketName -> "zilliz-az-westus3-4jlzc2ubf7hn1",
+      Address -> "core.windows.net",
+      RootPath -> "77b620ef99c79ca",
+      AccessKeyId -> "zilliztestv0b2f72e36821",
+      AccessKeyValue -> "stale-secret",
+      UseIam -> "true",
+      UseSSL -> "true",
+      UseVirtualHost -> "false"
+    )
+    val out = from(azureIam)
+    out(StorageProperties.CloudProvider) shouldBe "azure"
+    out(AccessKeyId) shouldBe "zilliztestv0b2f72e36821"
+    out should not contain key(AccessKeyValue)
+    out(UseIam) shouldBe "true"
+    out(UseSSL) shouldBe "true"
+    out(UseVirtualHost) shouldBe "false"
+
+    val upperProvider =
+      from(azureIam + (StorageProperties.CloudProvider -> "AZURE"))
+    upperProvider(StorageProperties.CloudProvider) shouldBe "azure"
+    upperProvider(AccessKeyId) shouldBe "zilliztestv0b2f72e36821"
+
+    failureFor(azureIam - AccessKeyId) should include(AccessKeyId)
+    failureFor(azureIam + (AccessKeyId -> "   ")) should include(AccessKeyId)
+    failureFor(
+      remote ++ Map(
+        "extfs.azure_src.cloud_provider" -> "azure",
+        "extfs.azure_src.bucket_name" -> "container",
+        "extfs.azure_src.address" -> "core.windows.net",
+        "extfs.azure_src.use_iam" -> "true"
+      )
+    ) should include("extfs.azure_src.access_key_id")
+  }
+
+  test(
+    "Azure without IAM still requires both access_key_id and access_key_value"
+  ) {
+    val azureStatic = Map(
+      StorageProperties.CloudProvider -> "azure",
+      BucketName -> "zilliz-az-westus3-4jlzc2ubf7hn1",
+      Address -> "core.windows.net",
+      AccessKeyId -> "zilliztestv0b2f72e36821"
+    )
+    failureFor(azureStatic) should include(AccessKeyValue)
+    val out = from(azureStatic + (AccessKeyValue -> "account-key"))
+    out(AccessKeyId) shouldBe "zilliztestv0b2f72e36821"
+    out(AccessKeyValue) shouldBe "account-key"
+  }
+
   test("fs.use_iam is trimmed before it is read") {
     noException should be thrownBy from(
       remote - AccessKeyId - AccessKeyValue + (UseIam -> "  true  ")

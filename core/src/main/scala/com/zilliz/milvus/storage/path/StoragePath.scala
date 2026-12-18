@@ -87,12 +87,15 @@ object StoragePath {
 
   /** Parses a path emitted by Milvus metadata.
     *
-    * With a custom object-storage endpoint, Milvus writes
-    * `scheme://endpoint/bucket/key` instead of the standard
-    * `scheme://bucket/key`. The two forms are distinguished only when the
-    * authority carries an explicit port, or its host exactly matches the
-    * configured endpoint host. No path-segment or dotted-host heuristic is
-    * used, because either would rewrite valid standard bucket URIs.
+    * With a custom object-storage endpoint or Azure service endpoint, Milvus
+    * writes `scheme://endpoint/bucket/key` or
+    * `azure://<account>.(blob|dfs).<endpoint>/bucket/key` instead of the
+    * standard `scheme://bucket/key`. The two forms are distinguished only when
+    * the authority carries an explicit port, or its host matches the configured
+    * endpoint host (exact host equality or Azure single-label account subdomain
+    * `<account>.(blob|dfs).<endpoint>`). No arbitrary path-segment or
+    * multi-label dotted-host heuristic is used, because either would rewrite
+    * valid standard bucket URIs.
     *
     * Callers must use this method only for paths produced by Milvus. User input
     * continues through [[parse]].
@@ -175,13 +178,49 @@ object StoragePath {
     (!hostPort.startsWith("[") || hostPort.substring(0, colon).endsWith("]"))
   }
 
+  private sealed abstract class AzureServiceEndpoint(val subdomain: String)
+  private object AzureServiceEndpoint {
+    case object Blob extends AzureServiceEndpoint("blob")
+    case object Dfs extends AzureServiceEndpoint("dfs")
+    val all: Seq[AzureServiceEndpoint] = Seq(Blob, Dfs)
+  }
+
+  private val MaxDnsLabelLength = 63
+
   private def matchesEndpointHost(
       authority: String,
       endpoint: String
   ): Boolean = {
     val expected = endpointHost(endpoint)
-    expected.nonEmpty && authorityHost(authority).equalsIgnoreCase(expected)
+    if (expected.isEmpty) return false
+    val actual = authorityHost(authority)
+    actual.equalsIgnoreCase(expected) ||
+    isAzureServiceSubdomain(actual, expected)
   }
+
+  private def isAzureServiceSubdomain(
+      actualHost: String,
+      expectedHost: String
+  ): Boolean = {
+    if (expectedHost.startsWith(".")) return false
+    AzureServiceEndpoint.all.exists { service =>
+      val suffix = s".${service.subdomain}.$expectedHost"
+      actualHost.endsWith(suffix) &&
+      isSingleDnsLabel(
+        actualHost.substring(0, actualHost.length - suffix.length)
+      )
+    }
+  }
+
+  private def isSingleDnsLabel(label: String): Boolean =
+    label.nonEmpty &&
+      label.length <= MaxDnsLabelLength &&
+      isAsciiAlphanumeric(label.head) &&
+      isAsciiAlphanumeric(label.last) &&
+      label.forall(ch => isAsciiAlphanumeric(ch) || ch == '-')
+
+  private def isAsciiAlphanumeric(ch: Char): Boolean =
+    (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
 
   private def endpointHost(endpoint: String): String = {
     val value = trim(endpoint)

@@ -173,7 +173,7 @@ The default Spark pattern does not match the underscore spelling of these keys.
 | `fs.region` | Hadoop region or fallback `us-west-2` | Region used by storage requests. Set your actual region explicitly. |
 | `fs.use_ssl` | Resolved from explicit option, endpoint scheme or Hadoop SSL configuration | Whether storage requests use TLS. Set explicitly to match your endpoint; resolution details follow below. |
 | `fs.use_iam` | `true` for remote storage when no explicit setting, complete static-key pair or role is resolved | Use the native credential chain. Explicit `false` disables that fallback and requires static keys unless a role is selected. |
-| `fs.access_key_id`, `fs.access_key_value` | Unset or translated Hadoop keys | Paired long-term static credentials, used only when neither IAM nor a role is selected. |
+| `fs.access_key_id`, `fs.access_key_value` | Unset or translated Hadoop keys | Paired long-term static credentials, used only when neither IAM nor a role is selected. On `azure`, `fs.access_key_id` carries the storage account name and remains required even when `fs.use_iam=true`. |
 | `fs.role_arn` | Unset or translated Hadoop role | AssumeRole identity. Uses the native chain for source credentials and takes precedence over static keys. |
 | `fs.session_name`, `fs.external_id` | Unset | Optional role session name and external ID, where supported by the backend. |
 | `fs.use_virtual_host` | Inherited addressing setting or native default `false` | Virtual-host access, the inverse of path-style access. Some cloud backends require virtual-host addressing. |
