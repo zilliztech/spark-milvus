@@ -3,7 +3,7 @@ package com.zilliz.spark.connector.options
 import org.apache.hadoop.conf.Configuration
 import org.apache.spark.internal.Logging
 
-import com.zilliz.milvus.storage.credential.StorageProperties
+import com.zilliz.milvus.storage.credential.{CloudProvider, StorageProperties}
 import com.zilliz.milvus.storage.io.{NativeObjectStore, ObjectStore}
 
 /** Translates the Hadoop-style storage keys a runtime already has
@@ -530,18 +530,23 @@ object HadoopStorageKeys extends Logging {
         declared.contains(StorageProperties.RoleArn)
     val declaredCloud = declared
       .get(StorageProperties.CloudProvider)
-      .map(_.trim.toLowerCase(java.util.Locale.ROOT))
-      .filter(_.nonEmpty)
-    val s3a = translate(
-      new Scope(conf, this.s3a, bucket, environment),
-      declaredIdentity,
-      forBucket = declaredCloud.forall(c => c == "aws" || c == "tencent")
-    )
-    val oss = translate(
-      new Scope(conf, this.oss, bucket, environment),
-      declaredIdentity,
-      forBucket = declaredCloud.contains("aliyun")
-    )
+      .flatMap(CloudProvider.parse)
+    val s3a =
+      if (declaredCloud.forall(_.usesS3aHadoopNamespace))
+        translate(
+          new Scope(conf, this.s3a, bucket, environment),
+          declaredIdentity,
+          forBucket = declaredCloud.forall(_.usesS3aHadoopNamespace)
+        )
+      else Map.empty[String, String]
+    val oss =
+      if (declaredCloud.forall(_ == CloudProvider.Aliyun))
+        translate(
+          new Scope(conf, this.oss, bucket, environment),
+          declaredIdentity,
+          forBucket = declaredCloud.contains(CloudProvider.Aliyun)
+        )
+      else Map.empty[String, String]
 
     // Which backend runs is not a Hadoop key; Hadoop dispatches by scheme. Pick
     // the provider from whichever namespace supplied keys. Both present is a
@@ -554,16 +559,16 @@ object HadoopStorageKeys extends Logging {
             (if (
                effectiveProvider(conf, S3A, "aws.credentials.provider", bucket)
                  .exists(names(_, Set(TencentS3RoleProvider)))
-             ) "tencent"
-             else "aws")
+             ) CloudProvider.Tencent.id
+             else CloudProvider.Aws.id)
         )
       else if (oss.nonEmpty && s3a.isEmpty)
-        Some(StorageProperties.CloudProvider -> "aliyun")
+        Some(StorageProperties.CloudProvider -> CloudProvider.Aliyun.id)
       else None
 
     val gcpTarget =
       if (
-        declaredCloud.contains("gcp") &&
+        declaredCloud.contains(CloudProvider.Gcp) &&
         declared
           .get(StorageProperties.UseIam)
           .exists(_.trim.equalsIgnoreCase("true")) &&

@@ -1,5 +1,7 @@
 package com.zilliz.milvus.storage.credential
 
+import com.zilliz.milvus.storage.credential.{CloudProvider => StorageCloud}
+
 /** Builds the `fs.*` property map the native layer takes.
   *
   * This is the only place that parses storage configuration. It validates what
@@ -7,8 +9,9 @@ package com.zilliz.milvus.storage.credential
   * registry checks types on read, so listing every known key here would only
   * mean editing Scala whenever milvus-storage adds one.
   *
-  * No cloud name and no scheme appear below. Which backend runs is
-  * `fs.cloud_provider`, resolved in the C layer.
+  * Backend dispatch runs in the C layer keyed by `fs.cloud_provider`. Per-cloud
+  * IAM identity requirements (such as Azure carrying its storage account name
+  * in `fs.access_key_id`) are modeled in [[CloudProvider]].
   */
 object StorageProperties {
 
@@ -147,17 +150,28 @@ object StorageProperties {
     require(normalized, BucketName, label)
     require(normalized, Address, label)
 
-    // Under IAM or AssumeRole the native layer resolves credentials itself, and
-    // sending empty keys would override whatever it finds. Otherwise both keys
-    // are needed: one without the other signs requests the backend rejects.
-    val assumesRole = normalized.contains(RoleArn)
-    val usesIam = normalized.get(UseIam).contains("true")
+    val provider = StorageCloud.from(normalized.get(CloudProvider))
+    val canonical =
+      if (normalized.contains(CloudProvider))
+        normalized.updated(CloudProvider, provider.id)
+      else normalized
+
+    // Under IAM or AssumeRole the native layer resolves credentials itself,
+    // subject to each provider's IAM identity contract (e.g. Azure still
+    // identifies its storage account via fs.access_key_id). Otherwise both
+    // static keys are needed: one without the other signs requests the backend
+    // rejects.
+    val assumesRole = canonical.contains(RoleArn)
+    val usesIam = canonical.get(UseIam).contains("true")
     if (assumesRole || usesIam) {
-      normalized - AccessKeyId - AccessKeyValue
+      provider.iamIdentityContract.validateAndSanitize(
+        canonical,
+        key => require(canonical, key, label)
+      )
     } else {
-      require(normalized, AccessKeyId, label)
-      require(normalized, AccessKeyValue, label)
-      normalized
+      require(canonical, AccessKeyId, label)
+      require(canonical, AccessKeyValue, label)
+      canonical
     }
   }
 

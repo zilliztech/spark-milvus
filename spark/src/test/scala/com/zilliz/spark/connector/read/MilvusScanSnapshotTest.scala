@@ -423,6 +423,11 @@ class MilvusScanSnapshotTest extends AnyFunSuite {
         "https://s3.us-west-2.amazonaws.com/b/files/snapshot.json"
       ) == None
     )
+    assert(
+      StorageOptions.snapshotBucket(
+        "azure://zilliztestv0b2f72e36821.blob.core.windows.net/b/files/snapshot.json"
+      ) == None
+    )
     val unknown = intercept[IllegalArgumentException](
       StorageOptions.snapshotBucket("hdfs://namenode/files/snapshot.json")
     )

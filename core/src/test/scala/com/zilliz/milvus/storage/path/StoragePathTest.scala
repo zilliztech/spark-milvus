@@ -183,4 +183,58 @@ class StoragePathTest extends AnyFunSuite with Matchers {
     }
     error.getMessage should include("no key")
   }
+
+  test(
+    "parseMilvus resolves Azure blob and dfs service-subdomain snapshot URIs"
+  ) {
+    val container = "zilliz-az-westus3-4jlzc2ubf7hn1"
+    val key =
+      "77b620ef99c79ca/snapshots/471221111669392852/metadata/471221111670633999.json"
+    StoragePath.parseMilvus(
+      s"azure://zilliztestv0b2f72e36821.blob.core.windows.net/$container/$key",
+      container,
+      "core.windows.net"
+    ) shouldBe StoragePath(container, key)
+
+    StoragePath.parseMilvus(
+      s"AZURE://ZillizTest01.DFS.core.windows.net/$container/$key",
+      container,
+      "https://core.windows.net:443"
+    ) shouldBe StoragePath(container, key)
+
+    val missingKey = intercept[IllegalArgumentException] {
+      StoragePath.parseMilvus(
+        s"azure://zilliztestv0b2f72e36821.blob.core.windows.net/$container",
+        container,
+        "core.windows.net"
+      )
+    }
+    missingKey.getMessage should include("no key")
+  }
+
+  test(
+    "parseMilvus rejects multi-label, malformed, or unrelated Azure authorities"
+  ) {
+    val container = "zilliz-az-westus3-4jlzc2ubf7hn1"
+    val key = "77b620ef99c79ca/snapshots/1/metadata/2.json"
+    Seq(
+      "evil.zilliztestv0b2f72e36821.blob.core.windows.net",
+      "blob.core.windows.net",
+      ".blob.core.windows.net",
+      "-bad.blob.core.windows.net",
+      "bad-.blob.core.windows.net",
+      "bad_acct.blob.core.windows.net",
+      ("a" * 64) + ".blob.core.windows.net",
+      "zilliztestv0b2f72e36821.queue.core.windows.net",
+      "zilliztestv0b2f72e36821.blob.core.windows.net.evil.com"
+    ).foreach { authority =>
+      withClue(authority) {
+        StoragePath.parseMilvus(
+          s"azure://$authority/$container/$key",
+          container,
+          "core.windows.net"
+        ) shouldBe StoragePath(authority, s"$container/$key")
+      }
+    }
+  }
 }

@@ -1,13 +1,14 @@
 package com.zilliz.spark.connector.options
 
 import java.net.URI
+import java.util.Locale
 import scala.collection.{Map => CollectionMap}
 
 import org.apache.hadoop.conf.Configuration
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.sql.SparkSession
 
-import com.zilliz.milvus.storage.credential.StorageProperties
+import com.zilliz.milvus.storage.credential.{CloudProvider, StorageProperties}
 import com.zilliz.milvus.storage.io.ObjectStore
 import com.zilliz.milvus.storage.snapshot.json.SnapshotJson
 
@@ -54,13 +55,56 @@ object StorageOptions {
     "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"
   private val s3aProviderKey = "fs.s3a.aws.credentials.provider"
 
-  /** The bucket a snapshot location names. An object-store URI (`s3`, `s3a`,
-    * `gs`, `oss`) carries it as its authority. A `file` URI and a
-    * bucket-relative key carry none, and neither does Milvus's
-    * `http(s)://<endpoint>/<bucket>/<key>` or `minio://` endpoint form, whose
-    * bucket is resolved against the configured endpoint and bucket. Any other
-    * scheme is refused: the native filesystem cannot open it, and treating it
-    * as bucket-less would read a different file from the local backend.
+  private[connector] sealed trait UriAuthorityKind
+  private[connector] object UriAuthorityKind {
+    case object BucketAuthority extends UriAuthorityKind
+    case object EndpointAuthority extends UriAuthorityKind
+    case object LocalPath extends UriAuthorityKind
+  }
+
+  private[connector] sealed abstract class StorageScheme(
+      val scheme: String,
+      val authorityKind: UriAuthorityKind
+  )
+  private[connector] object StorageScheme {
+    case object S3 extends StorageScheme("s3", UriAuthorityKind.BucketAuthority)
+    case object S3A
+        extends StorageScheme("s3a", UriAuthorityKind.BucketAuthority)
+    case object Gs extends StorageScheme("gs", UriAuthorityKind.BucketAuthority)
+    case object Oss
+        extends StorageScheme("oss", UriAuthorityKind.BucketAuthority)
+    case object Http
+        extends StorageScheme("http", UriAuthorityKind.EndpointAuthority)
+    case object Https
+        extends StorageScheme("https", UriAuthorityKind.EndpointAuthority)
+    case object Minio
+        extends StorageScheme("minio", UriAuthorityKind.EndpointAuthority)
+    case object Azure
+        extends StorageScheme("azure", UriAuthorityKind.EndpointAuthority)
+    case object File extends StorageScheme("file", UriAuthorityKind.LocalPath)
+
+    val all: Seq[StorageScheme] =
+      Seq(S3, S3A, Gs, Oss, Http, Https, Minio, Azure, File)
+    private val byName: Map[String, StorageScheme] =
+      all.map(entry => entry.scheme -> entry).toMap
+
+    def parse(scheme: String, location: String): StorageScheme =
+      byName.getOrElse(
+        scheme.toLowerCase(Locale.ROOT),
+        throw new IllegalArgumentException(
+          s"Unsupported storage location scheme '$scheme' in $location; use ${all.map(_.scheme).mkString(", ")}, or a bucket-relative key with ${StorageProperties.BucketName}"
+        )
+      )
+  }
+
+  /** The bucket a snapshot location names. Bucket-authority URIs (`s3`, `s3a`,
+    * `gs`, `oss`) carry the bucket as their authority. `file` URIs and
+    * bucket-relative keys carry none, and endpoint-authority URIs (`http`,
+    * `https`, `minio`, `azure`) carry the service endpoint in their authority
+    * and resolve the bucket against the configured endpoint and bucket. Any
+    * other scheme is refused: the native filesystem cannot open it, and
+    * treating it as bucket-less would read a different file from the local
+    * backend.
     */
   private[connector] def snapshotBucket(location: String): Option[String] = {
     val trimmed = Option(location).map(_.trim).getOrElse("")
@@ -68,20 +112,17 @@ object StorageOptions {
       None
     } else {
       val uri = new URI(trimmed)
-      Option(uri.getScheme).map(_.toLowerCase) match {
-        case Some("s3a" | "s3" | "gs" | "oss") =>
+      Option(uri.getScheme).map(StorageScheme.parse(_, trimmed)) match {
+        case Some(parsed)
+            if parsed.authorityKind == UriAuthorityKind.BucketAuthority =>
           Option(uri.getHost).orElse {
             Option(uri.getAuthority)
               .map(_.takeWhile(_ != '@'))
               .map(_.split(":").head)
               .filter(_.nonEmpty)
           }
-        case Some("file" | "http" | "https" | "minio") => None
-        case Some(other) =>
-          throw new IllegalArgumentException(
-            s"Unsupported storage location scheme '$other' in $trimmed; use s3, s3a, gs, oss or file, or a bucket-relative key with ${StorageProperties.BucketName}"
-          )
-        case None => None
+        case Some(_) => None
+        case None    => None
       }
     }
   }
@@ -287,6 +328,11 @@ object StorageOptions {
     val useIam =
       booleanOption(rawOptions, StorageProperties.UseIam).getOrElse(false)
     val pathStyle = effectivePathStyleAccess(rawOptions).map(_.toString)
+    val declaredCloud = optionValue(rawOptions, StorageProperties.CloudProvider)
+      .flatMap(CloudProvider.parse)
+    if (declaredCloud.exists(!_.usesS3aHadoopNamespace)) {
+      return conf
+    }
 
     def setIfDefined(key: String, value: Option[String]): Unit = {
       value.map(_.trim).filter(_.nonEmpty).foreach(conf.set(key, _))
