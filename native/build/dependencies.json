@@ -27,7 +27,9 @@
     "opentelemetry-cpp": "opentelemetry-cpp/1.23.0@milvus/dev#11bc565ec6e82910ae8f7471da756720",
     "prometheus-cpp": "prometheus-cpp/1.2.4#0918d66c13f97acb7809759f9de49b3f",
     "protobuf": "protobuf/5.27.0@milvus/dev#42f031a96d21c230a6e05bcac4bdd633",
+    "rapidjson": "rapidjson/cci.20230929#0a3982e5f4fa453a9b9cd0dd5b1dcb3a",
     "snappy": "snappy/1.2.1#b940695c64ccbff63c1aabd4b1eee3f3",
+    "thrift": "thrift/0.17.0@milvus/dev#100084a100ac32ea9d1a8800cda1d913",
     "xz_utils": "xz_utils/5.4.5#fc4e36861e0a47ecd4a40a00e6d29ac8",
     "zlib": "zlib/1.3.1#8045430172a5f8d56ba001b14561b4ea",
     "zstd": "zstd/1.5.5#70dc5eb8ea16708fc946fbac884c507e",
@@ -66,7 +68,8 @@
         "1.0.0-b589c5a",
         "1.0.0-78f2c29",
         "1.0.0-a88c21f",
-        "1.0.0-60f998e"
+        "1.0.0-60f998e",
+        "1.0.0-9c892db"
       ]
     },
     "excluded_requirements": {

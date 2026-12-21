@@ -62,7 +62,7 @@ foreach(target IN ITEMS Boost::boost arrow::arrow milvus-common::milvus-common
     protobuf::protobuf nlohmann_json::nlohmann_json AWS::aws-sdk-cpp-identity-management
     AWS::aws-c-io AWS::aws-c-http AWS::aws-c-s3 AWS::aws-sdk-cpp-s3-crt
     google-cloud-cpp::storage avro-cpp::avrocpp_s Folly::folly fmt::fmt
-    azure-sdk-for-cpp::azure-sdk-for-cpp glog::glog CURL::libcurl
+    azure-sdk-for-cpp::azure-sdk-for-cpp glog::glog OpenSSL::Crypto CURL::libcurl
     prometheus-cpp::core opentelemetry-cpp::opentelemetry_proto)
   add_library(${target} INTERFACE IMPORTED)
 endforeach()
@@ -72,7 +72,7 @@ function(find_package name)
   endif()
 endfunction()
 set(known_packages Boost fmt folly glog prometheus-cpp Arrow Azure Protobuf
-    nlohmann_json opentelemetry-cpp google-cloud-cpp CURL AWSSDK milvus-common
+    nlohmann_json opentelemetry-cpp google-cloud-cpp OpenSSL CURL AWSSDK milvus-common
     aws-c-io aws-c-http aws-c-s3 libavrocpp avro-cpp JNI)
 set(AWSSDK_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/sdk")
 include("${STORAGE_ADAPTER}")
@@ -124,7 +124,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/bridges" "${bridges}")
                              {"lib.rs", "talon/talon_bridge.rs"})
             providers = set((build / "providers").read_text().split(";"))
             self.assertTrue({"AWS::aws-c-io", "AWS::aws-c-http", "AWS::aws-c-s3",
-                             "AWS::aws-sdk-cpp-s3-crt"} <= providers)
+                             "AWS::aws-sdk-cpp-s3-crt", "OpenSSL::Crypto"} <= providers)
             overlay = build / "sdk-extension"
             crt = (overlay / "aws/s3-crt/S3CrtClient.h").read_text()
             self.assertIn("GetUnderlyingS3Client() const noexcept", crt)

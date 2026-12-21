@@ -81,7 +81,8 @@ class StoragePropertiesTest extends AnyFunSuite with Matchers {
       AccessKeyValue -> "stale-secret",
       UseIam -> "true",
       UseSSL -> "true",
-      UseVirtualHost -> "false"
+      UseVirtualHost -> "false",
+      AzureForceFlatNamespace -> "TRUE"
     )
     val out = from(azureIam)
     out(StorageProperties.CloudProvider) shouldBe "azure"
@@ -90,6 +91,7 @@ class StoragePropertiesTest extends AnyFunSuite with Matchers {
     out(UseIam) shouldBe "true"
     out(UseSSL) shouldBe "true"
     out(UseVirtualHost) shouldBe "false"
+    out(AzureForceFlatNamespace) shouldBe "true"
 
     val upperProvider =
       from(azureIam + (StorageProperties.CloudProvider -> "AZURE"))
@@ -130,15 +132,23 @@ class StoragePropertiesTest extends AnyFunSuite with Matchers {
   }
 
   test("known boolean properties are strict and normalized") {
-    Seq(UseSSL, UseIam, UseVirtualHost).foreach { key =>
-      val error = failureFor(remote + (key -> "enabled"))
-      error should include(key)
-      error should include("enabled")
+    Seq(UseSSL, UseIam, UseVirtualHost, AzureForceFlatNamespace).foreach {
+      key =>
+        val error = failureFor(remote + (key -> "enabled"))
+        error should include(key)
+        error should include("enabled")
     }
 
-    val out = from(remote ++ Map(UseSSL -> "TRUE", UseVirtualHost -> "False"))
+    val out = from(
+      remote ++ Map(
+        UseSSL -> "TRUE",
+        UseVirtualHost -> "False",
+        AzureForceFlatNamespace -> " True "
+      )
+    )
     out(UseSSL) shouldBe "true"
     out(UseVirtualHost) shouldBe "false"
+    out(AzureForceFlatNamespace) shouldBe "true"
   }
 
   test("external boolean validation identifies its property group") {

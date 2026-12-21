@@ -45,6 +45,11 @@ object StorageProperties {
     */
   val S3UseCrt = "fs.s3.use_crt"
 
+  /** Whether Azure Blob Storage skips the Data Lake DFS Hierarchical Namespace
+    * (HNS) probe and uses only the flat-namespace Blob API.
+    */
+  val AzureForceFlatNamespace = "fs.azure_force_flat_namespace"
+
   /** The highest directory a local write synchronizes after it completes;
     * defaults to `fs.root_path`.
     */
@@ -126,23 +131,24 @@ object StorageProperties {
       group: Map[String, String],
       label: String
   ): Map[String, String] = {
-    val normalized = Seq(UseSSL, UseIam, UseVirtualHost).foldLeft(group) {
-      case (properties, key) =>
-        properties.get(key) match {
-          case None => properties
-          case Some(raw) if raw.equalsIgnoreCase("true") =>
-            properties.updated(key, "true")
-          case Some(raw) if raw.equalsIgnoreCase("false") =>
-            properties.updated(key, "false")
-          case Some(raw) =>
-            val name =
-              if (label.isEmpty) key
-              else label + key.substring(Prefix.length)
-            throw new IllegalArgumentException(
-              s"$name must be 'true' or 'false', got '$raw'"
-            )
+    val normalized =
+      Seq(UseSSL, UseIam, UseVirtualHost, AzureForceFlatNamespace)
+        .foldLeft(group) { case (properties, key) =>
+          properties.get(key) match {
+            case None => properties
+            case Some(raw) if raw.equalsIgnoreCase("true") =>
+              properties.updated(key, "true")
+            case Some(raw) if raw.equalsIgnoreCase("false") =>
+              properties.updated(key, "false")
+            case Some(raw) =>
+              val name =
+                if (label.isEmpty) key
+                else label + key.substring(Prefix.length)
+              throw new IllegalArgumentException(
+                s"$name must be 'true' or 'false', got '$raw'"
+              )
+          }
         }
-    }
     val isRemote =
       !normalized(StorageType).equalsIgnoreCase(StorageTypeLocal)
     if (!isRemote) return normalized - AccessKeyId - AccessKeyValue

@@ -22,7 +22,7 @@ function(milvus_add_storage)
   endif()
 
   foreach(dependency IN ITEMS Boost fmt folly glog prometheus-cpp Arrow Azure
-      Protobuf nlohmann_json opentelemetry-cpp google-cloud-cpp CURL AWSSDK
+      Protobuf nlohmann_json opentelemetry-cpp google-cloud-cpp OpenSSL CURL AWSSDK
       aws-c-io aws-c-http aws-c-s3 milvus-common)
     find_package(${dependency} REQUIRED CONFIG)
   endforeach()
@@ -130,9 +130,10 @@ ${storage_native_member}"
   file(GLOB_RECURSE storage_bridge_sources CONFIGURE_DEPENDS "${storage_rust}/src/*.cpp")
   add_library(prsbridge STATIC ${storage_bridge_sources})
   target_include_directories(prsbridge PUBLIC ${storage_bridge_includes})
-  target_link_libraries(prsbridge PUBLIC rust-bridge PRIVATE arrow::arrow)
-  target_include_directories(prsbridge PRIVATE
-    $<TARGET_PROPERTY:milvus-common::milvus-common,INTERFACE_INCLUDE_DIRECTORIES>
+  target_link_libraries(prsbridge PUBLIC rust-bridge PRIVATE
+    arrow::arrow
+    milvus-common::milvus-common
+    nlohmann_json::nlohmann_json
   )
 
   file(GLOB_RECURSE storage_sources CONFIGURE_DEPENDS
@@ -166,6 +167,7 @@ ${storage_native_member}"
       fmt::fmt
       azure-sdk-for-cpp::azure-sdk-for-cpp
       glog::glog
+      OpenSSL::Crypto
       CURL::libcurl
       prometheus-cpp::core
       opentelemetry-cpp::opentelemetry_proto
