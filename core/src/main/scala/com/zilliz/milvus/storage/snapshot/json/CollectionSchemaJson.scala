@@ -141,6 +141,21 @@ case class CollectionSchemaJson(
     }
   }
 
+  def validateSupportedFields(): Unit =
+    structArrayFields.filter(_.nonEmpty).foreach { entries =>
+      val fieldNames = entries.flatMap { node =>
+        Option(node)
+          .filterNot(_.isNull)
+          .map(_.path("name").asText("").trim)
+          .filter(_.nonEmpty)
+      }
+      throw CollectionSchemaJson.unsupportedStructArrayFields(
+        name,
+        fieldNames,
+        entries.size
+      )
+    }
+
   def getFieldByName(name: String): Option[FieldJson] =
     fields.find(_.name == name)
 
@@ -158,6 +173,8 @@ case class CollectionSchemaJson(
     * `Timestamp` are left out, as the proto never lists them.
     */
   def toProtobufBytes: Array[Byte] = {
+    validateSupportedFields()
+
     import io.milvus.grpc.common.KeyValuePair
     import io.milvus.grpc.schema.{
       DataType,
@@ -208,6 +225,21 @@ case class CollectionSchemaJson(
 }
 
 object CollectionSchemaJson {
+
+  def unsupportedStructArrayFields(
+      collectionName: String,
+      fieldNames: Seq[String],
+      fieldCount: Int
+  ): UnsupportedSnapshotSchemaField = {
+    val distinctNames = fieldNames.map(_.trim).filter(_.nonEmpty).distinct
+    val detail =
+      if (distinctNames.nonEmpty) distinctNames.mkString(", ")
+      else s"$fieldCount unnamed field(s)"
+    UnsupportedSnapshotSchemaField(
+      s"collection '$collectionName' contains unsupported struct_array_fields (ARRAY<STRUCT>): $detail; " +
+        "the Spark connector does not support reading struct_array_fields"
+    )
+  }
 
   /** A field's `default_value` as the proto `ValueField`. The JSON carries one
     * of the `*_data` members, in snake or camel case.
