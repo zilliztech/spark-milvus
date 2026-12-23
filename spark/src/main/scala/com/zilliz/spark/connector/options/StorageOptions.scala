@@ -338,18 +338,18 @@ object StorageOptions {
       value.map(_.trim).filter(_.nonEmpty).foreach(conf.set(key, _))
     }
 
-    // The session's own chain, read before this method changes it: a managed
-    // runtime selects an AssumeRole provider for its data role, and fs.use_iam
-    // names only the source credential that role is assumed from, so a chain
-    // that is only that role is kept. Any other chain gives way to the default
-    // chain fs.use_iam asks for.
+    // Preserve an explicitly restricted identity before configuring the bucket.
+    // Replacing web identity with the default chain could select the node role.
     val sessionProvider =
       Option(conf.getTrimmed(s3aProviderKey)).filter(_.nonEmpty)
-    def assumesRole(prefix: String): Boolean =
+    def preserveProvider(prefix: String): Boolean =
       Option(conf.getTrimmed(s"$prefix.aws.credentials.provider"))
         .filter(_.nonEmpty)
         .orElse(sessionProvider)
-        .exists(HadoopStorageKeys.onlyAssumedRole)
+        .exists(provider =>
+          provider == HadoopStorageKeys.WebIdentityProvider ||
+            HadoopStorageKeys.onlyAssumedRole(provider)
+        )
 
     def configureS3A(prefix: String): Unit = {
       setIfDefined(s"$prefix.endpoint", endpoint)
@@ -360,7 +360,7 @@ object StorageOptions {
       if (useIam) {
         conf.unset(s"$prefix.access.key")
         conf.unset(s"$prefix.secret.key")
-        if (!assumesRole(prefix)) {
+        if (!preserveProvider(prefix)) {
           conf.set(
             s"$prefix.aws.credentials.provider",
             DefaultAwsCredentialsProvider

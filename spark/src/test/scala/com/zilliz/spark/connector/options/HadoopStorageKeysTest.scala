@@ -687,6 +687,49 @@ class HadoopStorageKeysTest extends AnyFunSuite with Matchers {
     target(StorageProperties.ExternalId) shouldBe "main-external"
   }
 
+  test(
+    "direct web identity selects the workload except on explicitly bound buckets"
+  ) {
+    Seq(
+      (
+        "fs.s3a",
+        "aws.credentials.provider",
+        HadoopStorageKeys.TencentS3RoleProvider,
+        "tencent",
+        "qcs::cam::uin/123456:roleName/source"
+      ),
+      (
+        "fs.oss",
+        "credentials.provider",
+        "com.zilliz.cloud.hadoop.AliyunOSSRoleCredentialsProvider",
+        "aliyun",
+        "acs:ram::123456:role/source"
+      )
+    ).foreach { case (prefix, providerKey, provider, cloud, arn) =>
+      val c = conf(
+        s"$prefix.$providerKey" -> provider,
+        s"$prefix.endpoint" -> "storage.example.com",
+        s"$prefix.web.identity.enabled" -> "true",
+        s"$prefix.bucket.external.assumed.role.arn" -> arn,
+        s"$prefix.bucket.external.assumed.role.external.id" -> "id"
+      )
+      val direct = HadoopStorageKeys.toFsProperties(c, "data")
+      direct(StorageProperties.CloudProvider) shouldBe cloud
+      direct should not contain key(StorageProperties.RoleArn)
+      val external = HadoopStorageKeys.toFsProperties(c, "external")
+      external(StorageProperties.RoleArn) shouldBe arn
+      external(StorageProperties.ExternalId) shouldBe "id"
+      c.unset(s"$prefix.bucket.external.assumed.role.arn")
+      intercept[IllegalArgumentException](
+        HadoopStorageKeys.toFsProperties(c, "external")
+      )
+      c.set(s"$prefix.bucket.external.assumed.role.arn", " ")
+      intercept[IllegalArgumentException](
+        HadoopStorageKeys.toFsProperties(c, "external")
+      )
+    }
+  }
+
   test("Tencent rejects missing, malformed and explicitly blank bucket roles") {
     val c = conf(
       "fs.s3a.aws.credentials.provider" -> HadoopStorageKeys.TencentS3RoleProvider

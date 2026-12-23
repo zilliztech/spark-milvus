@@ -67,6 +67,30 @@ class PlatformRoleStorageTest
     out(StorageProperties.RoleArn) shouldBe "arn:aws:iam::1:role/platform"
   }
 
+  test(
+    "fs.use_iam keeps a web identity provider without inheriting a stale ARN"
+  ) {
+    val providerKey = "fs.s3a.aws.credentials.provider"
+    val hadoop = spark.sparkContext.hadoopConfiguration
+    val original = hadoop.get(providerKey)
+    hadoop.set(providerKey, HadoopStorageKeys.WebIdentityProvider)
+    try {
+      val options = Map(
+        StorageProperties.BucketName -> "b",
+        StorageProperties.Address -> "s3.us-west-2.amazonaws.com",
+        StorageProperties.UseIam -> "true"
+      )
+      val configured =
+        StorageOptions.buildHadoopConfForOptions(options, "s3a://b/snapshot")
+      configured.get(providerKey) shouldBe HadoopStorageKeys.WebIdentityProvider
+      configured.get(
+        "fs.s3a.bucket.b.aws.credentials.provider",
+        configured.get(providerKey)
+      ) shouldBe HadoopStorageKeys.WebIdentityProvider
+      native(options) should not contain key(StorageProperties.RoleArn)
+    } finally hadoop.set(providerKey, original)
+  }
+
   test("fs.use_iam replaces a session chain that is not only a role") {
     val providerKey = "fs.s3a.aws.credentials.provider"
     val hadoop = spark.sparkContext.hadoopConfiguration

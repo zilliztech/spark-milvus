@@ -102,14 +102,18 @@ object HadoopStorageKeys extends Logging {
     "org.apache.hadoop.fs.s3a.auth.AssumedRoleCredentialProvider"
   private[connector] val TencentS3RoleProvider =
     "com.zilliz.cloud.hadoop.TencentS3RoleCredentialsProvider"
+  private val AliyunRoleProvider =
+    "com.zilliz.cloud.hadoop.AliyunOSSRoleCredentialsProvider"
   private[connector] val OssAssumedRoleProviders = Set(
-    "com.zilliz.cloud.hadoop.AliyunOSSRoleCredentialsProvider",
+    AliyunRoleProvider,
     "org.apache.hadoop.fs.aliyun.oss.AssumedRoleCredentialProvider"
   )
 
   private val S3ASimple =
     "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"
   private val AwsSdkV2 = "software.amazon.awssdk.auth.credentials."
+  private[connector] val WebIdentityProvider =
+    AwsSdkV2 + "WebIdentityTokenFileCredentialsProvider"
 
   /** The AWS SDK v1 and v2 providers that read the environment's identity. */
   private val AwsPlatformProviders: Set[String] = Set(
@@ -345,6 +349,29 @@ object HadoopStorageKeys extends Logging {
 
     def hasKeys: Boolean = ns.staticKeys.keys.forall(lookup(_).isDefined)
 
+    // A bucket with an explicit role always takes the normal role path.
+    // Missing role fields may only select the workload when the adapter opts in.
+    def directWebIdentity: Boolean = {
+      if (!conf.getBoolean(ns.prefix + "web.identity.enabled", false))
+        return false
+      def setting(suffix: String): Option[String] =
+        bucketPrefix
+          .flatMap(p => Option(conf.getTrimmed(p + suffix)))
+          .orElse(Option(conf.getTrimmed(ns.prefix + suffix)))
+      setting("assumed.role.arn") match {
+        case Some(arn) =>
+          require(arn.nonEmpty, s"Empty assumed.role.arn for bucket '$bucket'")
+          false
+        case None =>
+          require(
+            setting("assumed.role.external.id").isEmpty &&
+              setting("assumed.role.policy").isEmpty,
+            s"External ID or policy requires an assumed.role.arn for bucket '$bucket'"
+          )
+          true
+      }
+    }
+
     /** Whether the static keys, and the session token when one is set, are the
       * values this process's environment holds, which is how Spark fills them.
       * The native default credential chain reads the same variables, so such
@@ -404,6 +431,12 @@ object HadoopStorageKeys extends Logging {
         }
         Identity.Unconfigured
       case Some(chain) =>
+        val supportsWebIdentity =
+          (ns.prefix == S3A && chain == Seq(TencentS3RoleProvider)) ||
+            (ns.prefix == OSS && chain == Seq(AliyunRoleProvider))
+        if (supportsWebIdentity && scope.directWebIdentity) {
+          return Identity.Environment
+        }
         if (ns.prefix == S3A && chain.contains(TencentS3RoleProvider)) {
           require(
             resolveTencentRole(scope.conf, scope.bucket).isDefined,

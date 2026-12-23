@@ -238,8 +238,13 @@ connector does not know, or a list in `fs.oss.credentials.provider`. With no
 provider configured, a role together with static keys fails the same way.
 Static keys (`fs.access_key_id` with `fs.access_key_value`) or `fs.role_arn`
 given as options decide the identity, and the Hadoop chain is then not judged;
-`fs.use_iam=true` keeps a session chain only when it is an AssumedRole provider
-alone and otherwise uses the default chain. The OSS keys of a session reading
+`fs.use_iam=true` preserves a single assumed-role provider or the AWS SDK v2
+web identity token file provider. Other chains use the default provider. The
+OSS and COS role adapters can also explicitly select direct web identity with
+`fs.oss.web.identity.enabled=true` or `fs.s3a.web.identity.enabled=true`,
+respectively. The provider must support this mode. A bucket with its own role
+ARN still uses that role. A blank role, or an external ID or policy without a role, fails
+instead of selecting the workload's credentials. The OSS keys of a session reading
 an S3 bucket, and the S3A keys of one reading an OSS bucket, are skipped when
 they supply no endpoint, role or key. Static keys that equal the driver's
 `AWS_*` variables may sign an AssumeRole call, because the native default chain
