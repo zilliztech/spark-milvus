@@ -66,6 +66,7 @@ object HadoopStorageKeys extends Logging {
     case object Unconfigured extends Identity
     final case class StaticKeys(withToken: Boolean) extends Identity
     case object AssumedRole extends Identity
+    case object WebIdentity extends Identity
     case object Environment extends Identity
   }
 
@@ -435,7 +436,7 @@ object HadoopStorageKeys extends Logging {
           (ns.prefix == S3A && chain == Seq(TencentS3RoleProvider)) ||
             (ns.prefix == OSS && chain == Seq(AliyunRoleProvider))
         if (supportsWebIdentity && scope.directWebIdentity) {
-          return Identity.Environment
+          return Identity.WebIdentity
         }
         if (ns.prefix == S3A && chain.contains(TencentS3RoleProvider)) {
           require(
@@ -768,6 +769,9 @@ object HadoopStorageKeys extends Logging {
     val chosen =
       if (declaredIdentity) Identity.Environment else identity(scope)
     val role = chosen match {
+      // The endpoint can be supplied separately by the caller. Keep enough
+      // identity information for that caller to select the correct cloud.
+      case Identity.WebIdentity => Map(StorageProperties.UseIam -> "true")
       case Identity.AssumedRole if ns.prefix == S3A =>
         resolveTencentRole(conf, trimmedBucket)
           .map(_.properties)

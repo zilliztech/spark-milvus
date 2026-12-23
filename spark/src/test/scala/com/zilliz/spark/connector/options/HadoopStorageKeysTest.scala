@@ -715,7 +715,16 @@ class HadoopStorageKeysTest extends AnyFunSuite with Matchers {
       )
       val direct = HadoopStorageKeys.toFsProperties(c, "data")
       direct(StorageProperties.CloudProvider) shouldBe cloud
+      direct(StorageProperties.UseIam) shouldBe "true"
       direct should not contain key(StorageProperties.RoleArn)
+      c.unset(s"$prefix.endpoint")
+      val withoutEndpoint = HadoopStorageKeys.toFsProperties(
+        c,
+        "data",
+        declared = Map(StorageProperties.CloudProvider -> cloud)
+      )
+      withoutEndpoint(StorageProperties.CloudProvider) shouldBe cloud
+      withoutEndpoint(StorageProperties.UseIam) shouldBe "true"
       val external = HadoopStorageKeys.toFsProperties(c, "external")
       external(StorageProperties.RoleArn) shouldBe arn
       external(StorageProperties.ExternalId) shouldBe "id"
