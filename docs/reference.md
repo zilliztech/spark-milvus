@@ -430,9 +430,11 @@ The output schema for `milvus` format depends on the Milvus collection schema an
 - Array of Bool, Int8, Int16, Int32, Int64, Float, Double, String, or VarChar
 
 This is a closed support list. Geometry, Timestamptz,
-ArrayOfVector/struct-array fields, and unknown future Milvus types are not
-silently converted to binary or null: schema resolution or value conversion
-fails explicitly and reports the unsupported type.
+ArrayOfVector/`struct_array_fields` (`ARRAY<STRUCT>`), and unknown future
+Milvus types are not silently converted to binary or null or dropped:
+snapshots declaring non-empty `struct_array_fields` fail before segment Avro
+records or collection indexes are read, and other unsupported types fail
+explicitly during schema resolution or value conversion.
 
 ## Native dependency bundle
 

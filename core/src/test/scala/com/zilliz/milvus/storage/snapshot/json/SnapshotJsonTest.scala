@@ -804,4 +804,45 @@ class SnapshotJsonTest extends AnyFunSuite with Matchers {
     dyn.dataType shouldBe DataType.JSON
     dyn.isDynamic shouldBe true
   }
+
+  test("toProtobufBytes rejects non-empty struct_array_fields") {
+    val base =
+      """{
+        "snapshot_info": {"name": "s", "id": 1, "collection_id": 1, "partition_ids": [1], "create_ts": 1},
+        "collection": {"schema": {"name": "orders", "fields": [
+          {"fieldID": 100, "name": "id", "data_type": "Int64", "is_primary_key": true}
+        ]__EXTRA__}},
+        "indexes": [],
+        "manifest_list": []
+      }"""
+
+    val emptySchema = SnapshotJson
+      .parse(base.replace("__EXTRA__", """, "struct_array_fields": []"""))
+      .toOption
+      .get
+      .collection
+      .schema
+    ProtoCollectionSchema
+      .parseFrom(emptySchema.toProtobufBytes)
+      .fields
+      .map(_.name) shouldBe Seq("id")
+
+    val withStructArray = SnapshotJson
+      .parse(
+        base.replace(
+          "__EXTRA__",
+          """, "struct_array_fields": [{"name": "items", "fields": [{"name": "vec", "data_type": "FloatVector"}]}]"""
+        )
+      )
+      .toOption
+      .get
+      .collection
+      .schema
+    val error = intercept[UnsupportedSnapshotSchemaField] {
+      withStructArray.toProtobufBytes
+    }
+    error.getMessage should include("struct_array_fields")
+    error.getMessage should include("ARRAY<STRUCT>")
+    error.getMessage should include("items")
+  }
 }

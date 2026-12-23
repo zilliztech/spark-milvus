@@ -13,7 +13,11 @@ import com.zilliz.milvus.storage.snapshot.{
   SnapshotOrigin,
   SnapshotSource
 }
-import com.zilliz.milvus.storage.snapshot.json.{SegmentListJson, SnapshotJson}
+import com.zilliz.milvus.storage.snapshot.json.{
+  SegmentListJson,
+  SnapshotJson,
+  UnsupportedSnapshotSchemaField
+}
 import com.zilliz.spark.connector.options.{
   MilvusOption,
   OptionParsing,
@@ -181,6 +185,8 @@ final class OptionStringsSnapshotSource(milvusOption: MilvusOption)
     ) match {
       case Right(s) =>
         s.copy(catalogHasExternalMapping = catalogHasExternalMapping)
+      case Left(e: UnsupportedSnapshotSchemaField) =>
+        throw e
       case Left(e) =>
         throw new IllegalArgumentException(
           s"Invalid snapshot options: ${e.getMessage}",

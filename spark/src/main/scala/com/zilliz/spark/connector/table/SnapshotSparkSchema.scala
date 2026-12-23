@@ -27,6 +27,7 @@ object SnapshotSparkSchema {
       schema: CollectionSchemaJson,
       includeSystemFields: Boolean = false
   ): StructType = {
+    schema.validateSupportedFields()
     val userFields = schema.fields
       .filterNot(f =>
         !includeSystemFields && (f.name == "RowID" || f.name == "Timestamp")

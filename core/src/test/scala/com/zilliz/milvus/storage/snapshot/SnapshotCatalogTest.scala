@@ -3,13 +3,14 @@ package com.zilliz.milvus.storage.snapshot
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 import java.util.ArrayList
+import scala.collection.mutable.ArrayBuffer
 
 import org.apache.avro.file.DataFileWriter
 import org.apache.avro.generic.{GenericData, GenericDatumWriter, GenericRecord}
 import org.apache.avro.Schema
 import org.scalatest.funsuite.AnyFunSuite
 
-import com.zilliz.milvus.storage.io.{LocalObjectStore, ObjectStore}
+import com.zilliz.milvus.storage.io.{FileInfo, LocalObjectStore, ObjectStore}
 import com.zilliz.milvus.storage.manifest.{
   BinlogEntry,
   FieldBinlogEntry,
@@ -22,12 +23,14 @@ import com.zilliz.milvus.storage.snapshot.json.{
   CollectionSchemaJson,
   ManifestItemJson,
   SnapshotInfoJson,
-  SnapshotJson
+  SnapshotJson,
+  UnsupportedSnapshotSchemaField
 }
 import io.milvus.grpc.schema.{
   CollectionSchema => ProtoSchema,
   DataType,
-  FieldSchema
+  FieldSchema,
+  StructArrayFieldSchema
 }
 
 /** R2, R3: the snapshot directory is the read entry point, and the snapshot
@@ -201,15 +204,7 @@ class SnapshotCatalogTest extends AnyFunSuite {
           schema,
           s"""$schema, "external_spec":"test-spec" """
         ) -> true,
-        base.replace(field, s"""$field, "external_field":"vec" """) -> true,
-        base.replace(
-          schema,
-          s"""$schema, "struct_array_fields":[{"external_field":"outer"}] """
-        ) -> true,
-        base.replace(
-          schema,
-          s"""$schema, "structArrayFields":[{"fields":[{"externalField":"inner"}]}] """
-        ) -> true
+        base.replace(field, s"""$field, "external_field":"vec" """) -> true
       )
       variants.foreach { case (json, expected) =>
         writeSingleSegmentSnapshot(dir, "snapshot.json", json)
@@ -220,6 +215,187 @@ class SnapshotCatalogTest extends AnyFunSuite {
         )
       }
     }
+  }
+
+  test(
+    "CollectionSchemaJson detects external mappings in struct_array_fields"
+  ) {
+    val base = snapshotJson("source", 100L)
+    val schema = "\"name\": \"c\""
+    val cases = Seq(
+      base.replace(
+        schema,
+        s"""$schema, "struct_array_fields":[] """
+      ) -> false,
+      base.replace(
+        schema,
+        s"""$schema, "struct_array_fields":[{"external_field":"outer"}] """
+      ) -> true,
+      base.replace(
+        schema,
+        s"""$schema, "structArrayFields":[{"fields":[{"externalField":"inner"}]}] """
+      ) -> true
+    )
+    cases.foreach { case (json, expected) =>
+      val parsed = SnapshotJson.parse(json).fold(throw _, identity)
+      assert(parsed.collection.schema.isExternalCollection == expected)
+    }
+  }
+
+  test(
+    "snapshots with non-empty struct_array_fields fail fast without reading segment Avro"
+  ) {
+    val base = snapshotJson("orders", 100L)
+    val schema = "\"name\": \"c\""
+    val readKeys = ArrayBuffer.empty[String]
+    val spyStore = new ObjectStore {
+      override def close(): Unit = ()
+      override def readAll(key: String): Array[Byte] = {
+        readKeys += key
+        throw new AssertionError(s"unexpected object-store read: $key")
+      }
+      override def size(key: String): Long = 0L
+      override def list(key: String, recursive: Boolean): Seq[FileInfo] =
+        Seq.empty
+      override def exists(key: String): Boolean = false
+      override def readAt(
+          key: String,
+          offset: Long,
+          length: Long,
+          fileSize: Long
+      ): Array[Byte] = Array.emptyByteArray
+    }
+    val cases = Seq(
+      base.replace(
+        schema,
+        s"""$schema, "struct_array_fields":[{"name":"items","fields":[{"fieldID":124,"name":"vec","data_type":"FloatVector"}]},{"name":"events"}] """
+      ) -> Seq("items", "events"),
+      base.replace(
+        schema,
+        s"""$schema, "structArrayFields":[{"name":"items"}] """
+      ) -> Seq("items"),
+      base.replace(
+        schema,
+        s"""$schema, "struct_array_fields":[{"external_field":"outer"}] """
+      ) -> Seq("1 unnamed field(s)")
+    )
+    cases.foreach { case (json, expectedParts) =>
+      val metadata = SnapshotJson
+        .parse(
+          json.replace(
+            "\"manifest_list\": []",
+            s""""manifest_list": ["$avroKey"]"""
+          )
+        )
+        .fold(throw _, identity)
+      val error = SnapshotCatalog
+        .fromMetadata(
+          metadata,
+          SnapshotOrigin.Catalog("snapshot.json"),
+          spyStore,
+          ""
+        )
+        .swap
+        .toOption
+        .get
+      assert(error.isInstanceOf[UnsupportedSnapshotSchemaField])
+      assert(error.getMessage.contains("struct_array_fields"))
+      assert(error.getMessage.contains("ARRAY<STRUCT>"))
+      expectedParts.foreach(part =>
+        assert(error.getMessage.contains(part), error.getMessage)
+      )
+      assert(readKeys.isEmpty)
+    }
+  }
+
+  test(
+    "snapshots with struct_array_fields and sub-field indexes report struct_array_fields instead of unknown field"
+  ) {
+    withDir { dir =>
+      val indexedStructJson = snapshotJson("struct-indexed", 100L)
+        .replace(
+          "\"name\": \"c\"",
+          """"name": "c", "struct_array_fields": [{"name": "items", "fields": [{"fieldID": 124, "name": "vec", "data_type": "FloatVector"}, {"fieldID": 102, "name": "tag", "data_type": "VarChar"}]}]"""
+        )
+        .replace(
+          "\"indexes\": []",
+          """"indexes": [{"collectionID":"10","fieldID":"124","indexID":"9001","index_name":"items_vec_idx"},
+            {"collectionID":"10","fieldID":"102","indexID":"9002","index_name":"items_tag_idx"}]"""
+        )
+      writeSingleSegmentSnapshot(dir, "snapshot.json", indexedStructJson)
+      val error = intercept[IllegalArgumentException] {
+        catalog(dir).read("snapshot.json")
+      }
+      assert(error.getCause.isInstanceOf[UnsupportedSnapshotSchemaField])
+      assert(error.getMessage.contains("unsupported snapshot"))
+      assert(error.getMessage.contains("struct_array_fields"))
+      assert(error.getMessage.contains("ARRAY<STRUCT>"))
+      assert(error.getMessage.contains("items"))
+      assert(!error.getMessage.contains("unknown field"))
+    }
+  }
+
+  test("snapshots with absent, null or empty struct_array_fields still load") {
+    withDir { dir =>
+      val base = snapshotJson("plain", 100L)
+      val schema = "\"name\": \"c\""
+      val variants = Seq(
+        base,
+        base.replace(schema, s"""$schema, "struct_array_fields": null """),
+        base.replace(schema, s"""$schema, "struct_array_fields": [] """),
+        base.replace(schema, s"""$schema, "structArrayFields": [] """)
+      )
+      variants.foreach { json =>
+        writeSingleSegmentSnapshot(dir, "snapshot.json", json)
+        val snapshot = catalog(dir).read("snapshot.json")
+        assert(snapshot.schema.fields.map(_.name) == Seq("id", "v"))
+      }
+    }
+  }
+
+  test("fromLists rejects protobuf schemas carrying struct_array_fields") {
+    val schema = ProtoSchema(
+      name = "orders",
+      fields = Seq(
+        FieldSchema(
+          fieldID = 100L,
+          name = "id",
+          dataType = DataType.Int64,
+          isPrimaryKey = true
+        )
+      ),
+      structArrayFields = Seq(
+        StructArrayFieldSchema(
+          fieldID = 120L,
+          name = "items",
+          fields = Seq(
+            FieldSchema(
+              fieldID = 124L,
+              name = "vec",
+              dataType = DataType.FloatVector
+            )
+          )
+        )
+      )
+    )
+    val error = SnapshotCatalog
+      .fromLists(
+        name = "proto-struct",
+        collectionId = 10L,
+        createdAt = Some(100L),
+        partitionIds = Seq(20L),
+        schemaBytes = schema.toByteArray,
+        v3Items = Seq.empty,
+        bucket = "",
+        origin = SnapshotOrigin.Options
+      )
+      .swap
+      .toOption
+      .get
+    assert(error.isInstanceOf[UnsupportedSnapshotSchemaField])
+    assert(error.getMessage.contains("struct_array_fields"))
+    assert(error.getMessage.contains("ARRAY<STRUCT>"))
+    assert(error.getMessage.contains("items"))
   }
 
   test("snapshot index definitions and exact segment builds reach read tasks") {
