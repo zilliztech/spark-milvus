@@ -18,7 +18,6 @@ import com.zilliz.spark.connector.metrics.{
   ReadProgress
 }
 import com.zilliz.spark.connector.types.ArrowAllocator
-import io.milvus.grpc.schema.CollectionSchema
 
 object MilvusPartitionReaderFactory {
 
@@ -47,7 +46,8 @@ class MilvusPartitionReaderFactory(
     limit: Option[Int] = None,
     // An identified physical snapshot supplies this for `_milvus_row_id`.
     snapshotId: Long = 0L,
-    operationToken: Option[OperationToken] = None
+    operationToken: Option[OperationToken] = None,
+    scanSchemaBytes: Option[Array[Byte]] = None
 ) extends PartitionReaderFactory {
 
   private val dataSchema =
@@ -107,7 +107,6 @@ class MilvusPartitionReaderFactory(
   ): PartitionReader[ColumnarBatch] = partition match {
     case p: MilvusInputPartition =>
       val setup = ColumnBinding(p, dataSchema)
-      val milvusSchema = CollectionSchema.parseFrom(p.task.schemaBytes)
       val taskAllocator = ArrowAllocator.forReadTask(
         p.task.segmentId,
         p.task.limits.arrowMaxBytes
@@ -115,11 +114,11 @@ class MilvusPartitionReaderFactory(
       var segmentReader: SegmentReader = null
       try {
         progress.inPhase(ReadFailurePhase.DeleteLoad)(setup.deletePlan)
-        segmentReader = setup.open(taskAllocator.allocator)
+        segmentReader = setup.openScan(taskAllocator.allocator, scanSchemaBytes)
         new MilvusColumnarPartitionReader(
           schema = schema,
           segmentReader = segmentReader,
-          milvusSchema = milvusSchema,
+          milvusSchema = setup.milvusSchema,
           deleted = setup.isDeleted,
           arrowColumnFor = setup.arrowColumnFor,
           rawVectors = rawVectors,

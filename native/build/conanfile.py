@@ -53,6 +53,10 @@ class MilvusNativeDependencies(ConanFile):
             if allowed and str(self.settings.os) not in allowed:
                 continue
             self.requires(reference, force=True)
+        for name in pinned.get("transitive_overrides", []):
+            allowed = scope.get(name)
+            if not allowed or str(self.settings.os) in allowed:
+                self.requires(pinned["transitive_references"][name], override=True)
 
     def generate(self):
         toolchain = CMakeToolchain(self)

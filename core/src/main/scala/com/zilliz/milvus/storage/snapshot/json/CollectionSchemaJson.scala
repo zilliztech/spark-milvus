@@ -5,6 +5,16 @@ import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.annotation.{JsonAlias, JsonIgnore, JsonProperty}
 import com.fasterxml.jackson.databind.JsonNode
 
+import io.milvus.grpc.common.KeyValuePair
+import io.milvus.grpc.schema.{
+  CollectionSchema => ProtoCollectionSchema,
+  DataType,
+  FieldSchema,
+  FieldState,
+  StructArrayFieldSchema,
+  TypeSchema
+}
+
 /** A `{key, value}` pair: a field's `type_params` entry or a collection's
   * `properties` entry (`KeyValuePair` in the Milvus proto).
   */
@@ -35,7 +45,13 @@ case class FieldJson(
     @JsonProperty("default_value") defaultValue: Option[JsonNode] = None,
     @JsonProperty("external_field") @JsonAlias(
       Array("externalField")
-    ) externalField: Option[String] = None
+    ) externalField: Option[String] = None,
+    @JsonProperty("element_nullable") @JsonAlias(
+      Array("elementNullable")
+    ) elementNullable: Boolean = false,
+    @JsonProperty("type_schema") @JsonAlias(
+      Array("typeSchema")
+    ) typeSchema: Option[JsonNode] = None
 ) {
 
   /** The data type code, whether the JSON wrote `5` or `"Int64"`. */
@@ -141,21 +157,6 @@ case class CollectionSchemaJson(
     }
   }
 
-  def validateSupportedFields(): Unit =
-    structArrayFields.filter(_.nonEmpty).foreach { entries =>
-      val fieldNames = entries.flatMap { node =>
-        Option(node)
-          .filterNot(_.isNull)
-          .map(_.path("name").asText("").trim)
-          .filter(_.nonEmpty)
-      }
-      throw CollectionSchemaJson.unsupportedStructArrayFields(
-        name,
-        fieldNames,
-        entries.size
-      )
-    }
-
   def getFieldByName(name: String): Option[FieldJson] =
     fields.find(_.name == name)
 
@@ -173,48 +174,15 @@ case class CollectionSchemaJson(
     * `Timestamp` are left out, as the proto never lists them.
     */
   def toProtobufBytes: Array[Byte] = {
-    validateSupportedFields()
-
-    import io.milvus.grpc.common.KeyValuePair
-    import io.milvus.grpc.schema.{
-      DataType,
-      FieldSchema,
-      FieldState,
-      CollectionSchema => ProtoCollectionSchema
-    }
-
     val userFields =
       fields.filterNot(f => f.name == "RowID" || f.name == "Timestamp")
-
-    val protoFields = userFields.map { field =>
-      FieldSchema(
-        fieldID = field.getFieldIDAsLong,
-        name = field.name,
-        description = field.description.getOrElse(""),
-        dataType = DataType.fromValue(field.dataType),
-        isPrimaryKey = field.isPrimaryKey.getOrElse(false),
-        isClusteringKey = field.isClusteringKey.getOrElse(false),
-        typeParams = field.typeParams.getOrElse(Seq.empty).map { tp =>
-          KeyValuePair(key = tp.key, value = tp.value)
-        },
-        autoID = field.autoID.getOrElse(false),
-        state = FieldState.fromValue(field.state),
-        elementType = DataType.fromValue(field.elementType),
-        isDynamic = field.isDynamic.getOrElse(false),
-        isPartitionKey = field.isPartitionKey.getOrElse(false),
-        nullable = field.nullable.getOrElse(false),
-        isFunctionOutput = field.isFunctionOutput.getOrElse(false),
-        defaultValue = field.defaultValue.map(
-          CollectionSchemaJson.protobufDefaultValue(_, field.name)
-        )
-      )
-    }
 
     ProtoCollectionSchema(
       name = name,
       description = description.getOrElse(""),
       autoID = autoID.getOrElse(false),
-      fields = protoFields,
+      fields = userFields.map(CollectionSchemaJson.toFieldSchema),
+      structArrayFields = structArraySchemas,
       enableDynamicField = enableDynamicField.getOrElse(false),
       properties = properties.getOrElse(Seq.empty).map { prop =>
         KeyValuePair(key = prop.key, value = prop.value)
@@ -222,22 +190,81 @@ case class CollectionSchemaJson(
       version = version
     ).toByteArray
   }
+
+  def structArraySchemas: Seq[StructArrayFieldSchema] =
+    structArrayFields
+      .getOrElse(Seq.empty)
+      .map { node =>
+        val parent = Mapper.mapper.treeToValue(node, classOf[FieldJson])
+        val children = node
+          .path("fields")
+          .elements()
+          .asScala
+          .map { child =>
+            CollectionSchemaJson.toFieldSchema(
+              Mapper.mapper.treeToValue(child, classOf[FieldJson])
+            )
+          }
+          .toVector
+        StructArrayFieldSchema(
+          fieldID = parent.getFieldIDAsLong,
+          name = parent.name,
+          description = parent.description.getOrElse(""),
+          nullable = parent.nullable.getOrElse(false),
+          typeParams = parent.typeParams
+            .getOrElse(Seq.empty)
+            .map(t => KeyValuePair(t.key, t.value)),
+          fields = children
+        )
+      }
 }
 
 object CollectionSchemaJson {
-
-  def unsupportedStructArrayFields(
-      collectionName: String,
-      fieldNames: Seq[String],
-      fieldCount: Int
-  ): UnsupportedSnapshotSchemaField = {
-    val distinctNames = fieldNames.map(_.trim).filter(_.nonEmpty).distinct
-    val detail =
-      if (distinctNames.nonEmpty) distinctNames.mkString(", ")
-      else s"$fieldCount unnamed field(s)"
-    UnsupportedSnapshotSchemaField(
-      s"collection '$collectionName' contains unsupported struct_array_fields (ARRAY<STRUCT>): $detail; " +
-        "the Spark connector does not support reading struct_array_fields"
+  private def typeOf(node: JsonNode): TypeSchema = {
+    val params = Option(node.get("type_params"))
+      .orElse(Option(node.get("typeParams")))
+      .toSeq
+      .flatMap(
+        _.elements().asScala.map(p =>
+          KeyValuePair(p.path("key").asText(), p.path("value").asText())
+        )
+      )
+    val base = TypeSchema(
+      nullable = node.path("nullable").asBoolean(false),
+      typeParams = params
+    )
+    Option(node.get("array_element"))
+      .orElse(Option(node.get("arrayElement"))) match {
+      case Some(child) => base.withArrayElement(typeOf(child))
+      case None =>
+        val leaf =
+          Option(node.get("leaf_type")).getOrElse(node.path("leafType"))
+        base.withLeafType(DataType.fromValue(JsonValues.toDataTypeCode(leaf)))
+    }
+  }
+  def toFieldSchema(field: FieldJson): FieldSchema = {
+    FieldSchema(
+      fieldID = field.getFieldIDAsLong,
+      name = field.name,
+      description = field.description.getOrElse(""),
+      dataType = DataType.fromValue(field.dataType),
+      isPrimaryKey = field.isPrimaryKey.getOrElse(false),
+      isClusteringKey = field.isClusteringKey.getOrElse(false),
+      typeParams = field.typeParams.getOrElse(Seq.empty).map { tp =>
+        KeyValuePair(key = tp.key, value = tp.value)
+      },
+      autoID = field.autoID.getOrElse(false),
+      state = FieldState.fromValue(field.state),
+      elementType = DataType.fromValue(field.elementType),
+      elementNullable = field.elementNullable,
+      typeSchema = field.typeSchema.map(typeOf),
+      isDynamic = field.isDynamic.getOrElse(false),
+      isPartitionKey = field.isPartitionKey.getOrElse(false),
+      nullable = field.nullable.getOrElse(false),
+      isFunctionOutput = field.isFunctionOutput.getOrElse(false),
+      defaultValue = field.defaultValue.map(
+        CollectionSchemaJson.protobufDefaultValue(_, field.name)
+      )
     )
   }
 

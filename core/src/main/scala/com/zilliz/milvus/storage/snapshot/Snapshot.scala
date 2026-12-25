@@ -87,7 +87,11 @@ final case class Snapshot(
   def isExternalCollection: Boolean =
     catalogHasExternalMapping || schema.externalSource.nonEmpty || schema.externalSpec.nonEmpty ||
       schema.fields.exists(_.externalField.nonEmpty) ||
-      schema.structArrayFields.exists(_.fields.exists(_.externalField.nonEmpty))
+      schema.structArrayFields.exists(parent =>
+        parent.externalField.nonEmpty || parent.fields.exists(
+          _.externalField.nonEmpty
+        )
+      )
 
   /** The schema as the bytes every `SegmentReadTask` carries. */
   def schemaBytes: Array[Byte] = schema.toByteArray

@@ -12,8 +12,7 @@ import com.zilliz.milvus.storage.schema.FieldMetadata
 import com.zilliz.milvus.storage.snapshot.json.{
   FieldJson,
   KeyValueJson,
-  SnapshotJson,
-  UnsupportedSnapshotSchemaField
+  SnapshotJson
 }
 import com.zilliz.milvus.storage.DataParseException
 
@@ -277,24 +276,5 @@ class SnapshotSparkSchemaTest extends AnyFunSuite with Matchers {
 
     an[DataParseException] should be thrownBy
       SnapshotSparkSchema.fieldToSparkType(field)
-  }
-
-  test("toSparkSchema rejects non-empty struct_array_fields") {
-    val json =
-      """{
-        "snapshot-info": {"name": "test", "id": 1, "collection_id": 1, "partition_ids": [1], "create_ts": 1},
-        "collection": {"schema": {"name": "orders", "fields": [
-          {"fieldID": 100, "name": "id", "data_type": "Int64"}
-        ], "struct_array_fields": [{"name": "items"}]}},
-        "indexes": [],
-        "manifest-list": []
-      }"""
-
-    val schema = SnapshotJson.parse(json).toOption.get.collection.schema
-    val error = intercept[UnsupportedSnapshotSchemaField] {
-      SnapshotSparkSchema.toSparkSchema(schema)
-    }
-    error.getMessage should include("struct_array_fields")
-    error.getMessage should include("items")
   }
 }

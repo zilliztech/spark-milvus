@@ -254,6 +254,10 @@ their stored bytes, set `.option("milvus.read.vector.raw", "true")` before
 `.load()`. See
 [supported types](docs/reference.md#supported-data-types).
 
+Spark exposes struct arrays as arrays of structs. See [struct array
+queries](docs/reference.md#struct-array-queries) for member projection,
+indexing, filters and `explode`.
+
 ## Writing Collection data
 
 Use a DataFrame to replace existing field values while preserving the

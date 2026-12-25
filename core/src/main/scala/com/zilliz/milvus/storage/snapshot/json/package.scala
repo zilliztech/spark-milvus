@@ -1,8 +1,9 @@
 package com.zilliz.milvus.storage.snapshot
 
 /** The shapes of the JSON documents a snapshot read parses, one type per JSON
-  * object, each named after the object with a `Json` suffix so that it is never
-  * confused with the entity (`Snapshot`, `Segment`) or with the protobuf
+  * object, retaining nested type and struct declarations for logical reads.
+  * Each object is named after the object with a `Json` suffix so that it is
+  * never confused with the entity (`Snapshot`, `Segment`) or with the protobuf
   * message (`io.milvus.grpc.schema.CollectionSchema`) of the same name.
   *
   * `SnapshotJson` is the snapshot file Milvus DataCoord writes

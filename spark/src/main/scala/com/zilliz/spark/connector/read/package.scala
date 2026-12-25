@@ -18,5 +18,9 @@ package com.zilliz.spark.connector
   * Spark after a pushed limit. Reader state records exhaustion, early stops and
   * failures once; planning reports the current segment count without
   * accumulating replans.
+  *
+  * The scan builder checks requested struct shapes against the table.
+  * NestedProjection validates field shapes and unique parent requests before
+  * pruning. ColumnBinding supplies ordered top-level IDs.
   */
 package object read

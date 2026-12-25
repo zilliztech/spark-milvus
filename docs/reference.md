@@ -428,13 +428,76 @@ The output schema for `milvus` format depends on the Milvus collection schema an
 ### Complex types
 
 - Array of Bool, Int8, Int16, Int32, Int64, Float, Double, String, or VarChar
+- Struct arrays (`array<struct<...>>`) with scalar, scalar array and dense
+  vector members. The [vector type mappings](#vector-types) and
+  `milvus.read.vector.raw` also apply to dense vector members.
 
-This is a closed support list. Geometry, Timestamptz,
-ArrayOfVector/`struct_array_fields` (`ARRAY<STRUCT>`), and unknown future
-Milvus types are not silently converted to binary or null or dropped:
-snapshots declaring non-empty `struct_array_fields` fail before segment Avro
-records or collection indexes are read, and other unsupported types fail
-explicitly during schema resolution or value conversion.
+Standalone `ArrayOfVector`, Geometry, Timestamptz and unknown future Milvus
+types remain unsupported. Schema resolution or value conversion reports the
+unsupported type.
+
+### Struct array queries
+
+The examples use a temporary view registered with
+`rows.createOrReplaceTempView("milvus_collection")`. The snapshot has a
+primary key `f100` and an `items` array. Each item includes an integer
+`score`, a `tags` array of long integers and a float vector `float0`.
+
+The connector reads struct arrays automatically in both live and physical
+mode. The [read mode](#read-modes-and-output) controls row visibility.
+Inferred schemas now include supported struct arrays in `SELECT *`.
+Select columns explicitly if downstream code expects a fixed schema.
+
+Select the whole array or project a member across all its elements. Both
+queries preserve one output row per input row. A null parent yields null
+scores and an empty parent yields an empty scores array.
+
+```sql
+SELECT f100, items FROM milvus_collection ORDER BY f100;
+
+SELECT f100, items.score AS scores
+FROM milvus_collection ORDER BY f100;
+```
+
+Array indices start at zero. In this example row 40 has an item with at
+least one tag and a vector. With ANSI mode enabled, an out-of-bounds
+index can raise an error.
+
+```sql
+SELECT items[0].score, items[0].tags[0], items[0].float0[0]
+FROM milvus_collection WHERE f100 = 40;
+```
+
+Use `get` to return null for a missing element. This query keeps rows whose
+first item has score 1. Spark evaluates the nested filter. The scan retains
+both `score` and `tags` and can skip unrequested members such as `float0`
+when Spark supplies a pruned schema.
+
+```sql
+SELECT f100, get(items, 0).tags
+FROM milvus_collection WHERE get(items, 0).score = 1 ORDER BY f100;
+```
+
+Use `explode` for one row per item. Null and empty arrays produce no rows.
+With raw vector mode enabled, `item.float0` returns binary data. Decode the
+bytes before indexing individual vector elements.
+
+```sql
+SELECT f100, item.score, item.tags, item.float0
+FROM milvus_collection
+LATERAL VIEW explode(items) t AS item
+ORDER BY f100, item.score;
+```
+
+Use `OUTER` to keep parents with null or empty arrays. The following query
+selects just those parents. Their item fields are null.
+
+```sql
+SELECT f100, item.score
+FROM milvus_collection
+LATERAL VIEW OUTER explode(items) t AS item
+WHERE item IS NULL ORDER BY f100;
+```
 
 ## Native dependency bundle
 

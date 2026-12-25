@@ -32,6 +32,7 @@ import com.zilliz.spark.connector.metrics.{
   ScanMetrics
 }
 import com.zilliz.spark.connector.types.{
+  LogicalColumn,
   MilvusSparseVectorColumn,
   MilvusVectorColumn,
   SelectedRowsColumn,
@@ -301,7 +302,8 @@ class MilvusColumnarPartitionReader(
     // A Milvus Array field is stored as one serialized ScalarField per row.
     case (ArrayType(elementType, _), v: VarBinaryVector) =>
       new MilvusArrayColumn(v, elementType)
-    case _ => new ArrowColumnVector(vector)
+    case (_: ArrayType, _) => LogicalColumn(vector, field.dataType, rawVectors)
+    case _                 => new ArrowColumnVector(vector)
   }
 
   private def dimensionOf(name: String): Int = {

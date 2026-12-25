@@ -57,6 +57,15 @@ def _requirements(source, *, conan_os, options):
             raise ValueError("Upstream requirement condition must be boolean")
         return resolved
 
+    def supported_keyword(keyword):
+        if not isinstance(keyword.value, ast.Constant):
+            return False
+        value = keyword.value.value
+        if keyword.arg == "package_id_mode":
+            return value == "full_package_mode"
+        return (keyword.arg in ("force", "override", "transitive_headers", "transitive_libs")
+                and type(value) is bool)
+
     def visit(body, active=True):
         for node in body:
             if isinstance(node, ast.If):
@@ -74,9 +83,7 @@ def _requirements(source, *, conan_os, options):
                         and call.func.attr == "requires" and len(call.args) == 1
                         and isinstance(call.args[0], ast.Constant)
                         and isinstance(call.args[0].value, str)
-                        and all(keyword.arg in ("force", "override")
-                                and isinstance(keyword.value, ast.Constant)
-                                and type(keyword.value.value) is bool for keyword in call.keywords)):
+                        and all(supported_keyword(keyword) for keyword in call.keywords)):
                     raise ValueError("Unsupported upstream requirement statement: " + ast.dump(node))
                 name, coordinate = call.args[0].value.split("/", 1)
                 version = coordinate.split("@", 1)[0].split("#", 1)[0]
@@ -94,6 +101,9 @@ def _requirements(source, *, conan_os, options):
 def validate_upstream_versions(constraints, recipes, *, conan_os):
     """Require the graph to select the newest reviewed component requirement."""
     references = selected_references(constraints, conan_os=conan_os)
+    # Upstream can declare an override even on platforms that omit the package.
+    for name in constraints.get("transitive_overrides", []):
+        references[name] = constraints["transitive_references"][name]
     options = {name: values for name, (_, values) in recipes.items()}
     upstream = {name: _requirements(source, conan_os=conan_os, options=options[name])
                 for name, (source, _) in recipes.items()}

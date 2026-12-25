@@ -4,8 +4,6 @@ import org.apache.spark.sql.types.{DataType, StructField, StructType}
 
 import com.zilliz.milvus.storage.snapshot.json.{CollectionSchemaJson, FieldJson}
 import com.zilliz.spark.connector.types.SparkTypes
-import io.milvus.grpc.common.KeyValuePair
-import io.milvus.grpc.schema.{DataType => MilvusDataType, FieldSchema}
 
 /** The `CollectionSchemaJson` inside a snapshot to a Spark StructType.
   *
@@ -27,19 +25,22 @@ object SnapshotSparkSchema {
       schema: CollectionSchemaJson,
       includeSystemFields: Boolean = false
   ): StructType = {
-    schema.validateSupportedFields()
     val userFields = schema.fields
       .filterNot(f =>
         !includeSystemFields && (f.name == "RowID" || f.name == "Timestamp")
       )
       .map(fieldToStructField)
-    StructType(userFields)
+    StructType(
+      userFields ++ schema.structArraySchemas.map(
+        SparkTypes.structArray(_, rawVectors = false)
+      )
+    )
   }
 
   /** Convert a FieldJson to Spark StructField with Milvus metadata preserved.
     */
   def fieldToStructField(field: FieldJson): StructField =
-    SparkTypes.toStructField(toFieldSchema(field))
+    SparkTypes.toStructField(CollectionSchemaJson.toFieldSchema(field))
 
   /** Convert a FieldJson to Spark DataType
     *
@@ -48,26 +49,7 @@ object SnapshotSparkSchema {
     * @return
     *   Corresponding Spark DataType
     */
-  def fieldToSparkType(field: FieldJson): DataType = {
+  def fieldToSparkType(field: FieldJson): DataType =
     fieldToStructField(field).dataType
-  }
 
-  /** Snapshot JSON is converted to the same protobuf field that the rest of the
-    * read path consumes. Missing booleans use protobuf defaults, matching
-    * CollectionSchemaJson.toProtobufBytes.
-    */
-  private def toFieldSchema(field: FieldJson): FieldSchema =
-    FieldSchema(
-      fieldID = field.getFieldIDAsLong,
-      name = field.name,
-      dataType = MilvusDataType.fromValue(field.dataType),
-      isPrimaryKey = field.isPrimaryKey.getOrElse(false),
-      isClusteringKey = field.isClusteringKey.getOrElse(false),
-      typeParams = field.typeParams.getOrElse(Seq.empty).map { param =>
-        KeyValuePair(key = param.key, value = param.value)
-      },
-      elementType = MilvusDataType.fromValue(field.elementType),
-      isPartitionKey = field.isPartitionKey.getOrElse(false),
-      nullable = field.nullable.getOrElse(false)
-    )
 }

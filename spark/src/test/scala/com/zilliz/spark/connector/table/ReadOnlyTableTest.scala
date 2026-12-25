@@ -13,15 +13,9 @@ import org.apache.spark.sql.types.LongType
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.scalatest.funsuite.AnyFunSuite
 
-import com.zilliz.milvus.storage.snapshot.json.UnsupportedSnapshotSchemaField
 import com.zilliz.spark.connector.options.MilvusOption
 import com.zilliz.spark.connector.sources.MilvusDataSource
-import io.milvus.grpc.schema.{
-  CollectionSchema,
-  DataType,
-  FieldSchema,
-  StructArrayFieldSchema
-}
+import io.milvus.grpc.schema.{CollectionSchema, DataType, FieldSchema}
 
 class ReadOnlyTableTest extends AnyFunSuite {
   private val schema = CollectionSchema(
@@ -160,98 +154,5 @@ class ReadOnlyTableTest extends AnyFunSuite {
       )
     }
     assert(failure.getMessage.contains(MilvusOption.SnapshotPath))
-  }
-
-  test("MilvusTables rejects struct_array_fields in snapshot options") {
-    val structJson =
-      """{
-        "snapshot_info": {"name": "s", "id": 1, "collection_id": 10, "partition_ids": [20], "create_ts": 100},
-        "collection": {"schema": {"name": "orders", "fields": [
-          {"fieldID": 100, "name": "id", "data_type": "Int64", "is_primary_key": true}
-        ], "struct_array_fields": [{"name": "items", "fields": [{"fieldID": 124, "name": "vec", "data_type": "FloatVector"}]}]}},
-        "format_version": 4,
-        "indexes": [{"collectionID": "10", "fieldID": "124", "indexID": "9001", "index_name": "items_vec_idx"}],
-        "manifest_list": [],
-        "storagev2_manifest_list": []
-      }"""
-
-    val jsonOptions = new CaseInsensitiveStringMap(
-      Map(
-        MilvusOption.SnapshotMode -> "true",
-        MilvusOption.SnapshotSchemaJson -> structJson,
-        "fs.storage_type" -> "local"
-      ).asJava
-    )
-    Seq(
-      intercept[UnsupportedSnapshotSchemaField](
-        MilvusTables.inferSchema(jsonOptions)
-      ),
-      intercept[UnsupportedSnapshotSchemaField](
-        MilvusTables.load(jsonOptions, None)
-      )
-    ).foreach { error =>
-      assert(error.getMessage.contains("struct_array_fields"))
-      assert(error.getMessage.contains("ARRAY<STRUCT>"))
-      assert(error.getMessage.contains("items"))
-      assert(!error.getMessage.contains("unknown field"))
-    }
-
-    val emptyStructJson = structJson
-      .replace(
-        """"struct_array_fields": [{"name": "items", "fields": [{"fieldID": 124, "name": "vec", "data_type": "FloatVector"}]}]""",
-        """"struct_array_fields": []"""
-      )
-      .replace(
-        """"indexes": [{"collectionID": "10", "fieldID": "124", "indexID": "9001", "index_name": "items_vec_idx"}]""",
-        """"indexes": []"""
-      )
-    val emptyStructOptions = new CaseInsensitiveStringMap(
-      Map(
-        MilvusOption.SnapshotMode -> "true",
-        MilvusOption.SnapshotSchemaJson -> emptyStructJson,
-        "fs.storage_type" -> "local"
-      ).asJava
-    )
-    assert(
-      MilvusTables.inferSchema(emptyStructOptions).fieldNames.toSeq == Seq("id")
-    )
-
-    val protoWithStruct = schema.copy(
-      name = "orders",
-      structArrayFields = Seq(
-        StructArrayFieldSchema(
-          fieldID = 120L,
-          name = "items",
-          fields = Seq(
-            FieldSchema(
-              fieldID = 124L,
-              name = "vec",
-              dataType = DataType.FloatVector
-            )
-          )
-        )
-      )
-    )
-    val bytesOptions = new CaseInsensitiveStringMap(
-      Map(
-        MilvusOption.SnapshotMode -> "true",
-        MilvusOption.SnapshotSchemaBytes -> Base64.getEncoder.encodeToString(
-          protoWithStruct.toByteArray
-        ),
-        "fs.storage_type" -> "local"
-      ).asJava
-    )
-    Seq(
-      intercept[UnsupportedSnapshotSchemaField](
-        MilvusTables.inferSchema(bytesOptions)
-      ),
-      intercept[UnsupportedSnapshotSchemaField](
-        MilvusTables.load(bytesOptions, None)
-      )
-    ).foreach { error =>
-      assert(error.getMessage.contains("struct_array_fields"))
-      assert(error.getMessage.contains("ARRAY<STRUCT>"))
-      assert(error.getMessage.contains("items"))
-    }
   }
 }

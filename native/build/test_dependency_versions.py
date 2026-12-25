@@ -38,6 +38,19 @@ class VersionSelectionTest(unittest.TestCase):
         self.assertNotIn("s2n", selected_transitive_references(self.constraints, conan_os="Macos"))
         self.assertIn("aws-c-event-stream", transitive)
 
+    def test_only_declared_transitive_overrides_satisfy_upstream_requirements(self):
+        self.constraints["transitive_references"]["example"] = "example/1.0#reviewed"
+        self.constraints["platform_scope"]["example"] = ["Linux"]
+        recipe = 'self.requires("example/1.0", override=True)'
+        with self.assertRaisesRegex(ValueError, "missing from the unified graph: example"):
+            self.validate(recipe, "")
+        self.constraints["transitive_overrides"].append("example")
+        for conan_os in ("Linux", "Macos"):
+            with self.subTest(conan_os=conan_os):
+                self.validate(recipe, "", conan_os=conan_os)
+                with self.assertRaisesRegex(ValueError, "newer upstream version for example"):
+                    self.validate('self.requires("example/2.0", override=True)', "", conan_os=conan_os)
+
     def test_selects_newer_numeric_and_reviewed_commit_versions(self):
         storage = '\n'.join(['self.requires("fmt/11.2.0#old")',
                              'self.requires("lz4/1.9.4#old")',
@@ -118,7 +131,11 @@ if not self.options.with_light:
             for enabled in (False, True):
                 with self.subTest(conan_os=conan_os, with_extension=enabled):
                     observed = {}
+                    overrides = []
                     def requires(reference, **keywords):
+                        if keywords == {"override": True}:
+                            overrides.append(reference)
+                            return
                         self.assertEqual({"force": True}, keywords)
                         observed[reference.split("/", 1)[0]] = reference
                     consumer = SimpleNamespace(recipe_folder=str(Path(__file__).parent),
@@ -127,6 +144,8 @@ if not self.options.with_light:
                     namespace["requirements"](consumer)
                     expected = selected_references(self.constraints, conan_os=conan_os)
                     self.assertEqual(expected, observed)
+                    s2n = self.constraints["transitive_references"]["s2n"]
+                    self.assertEqual([s2n] if conan_os == "Linux" else [], overrides)
 
     def test_initialized_storage_recipe_fits_the_public_graph(self):
         repository = Path(__file__).resolve().parents[2]
