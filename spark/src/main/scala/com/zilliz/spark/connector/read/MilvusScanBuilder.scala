@@ -74,13 +74,20 @@ class MilvusScanBuilder(
 
   override def pruneColumns(requiredSchema: StructType): Unit = {
     val requestedFields = requiredSchema.fields.map { field =>
-      fieldsByName.getOrElse(
+      val full = fieldsByName.getOrElse(
         field.name,
         throw new IllegalArgumentException(
           s"Spark requested unknown field '${field.name}'; available fields: ${fieldsByName.keys.toSeq.sorted
               .mkString(", ")}"
         )
       )
+      // Only struct arrays carry a nested projection from Catalyst.
+      val nested = NestedProjection.isStructArray(full)
+      require(
+        nested == NestedProjection.isStructArray(field),
+        s"Incompatible struct array projection for ${field.name}"
+      )
+      if (nested) field else full
     }
 
     if (snapshot.id.isEmpty && requestedFields.contains(RowIdentity.field)) {
@@ -177,7 +184,10 @@ class MilvusScanBuilder(
     */
   private def neededFieldIds: Seq[Long] = {
     val projected =
-      currentSchema.fields.filterNot(MetadataColumns.isSynthetic).map(fieldId)
+      currentSchema.fieldNames
+        .map(fieldsByName)
+        .filterNot(MetadataColumns.isSynthetic)
+        .map(fieldId)
     val selected = (projected.toSeq ++ predicateFieldIds.toSeq.sorted).distinct
     if (selected.nonEmpty) selected
     else {

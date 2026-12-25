@@ -56,7 +56,8 @@ sealed trait ColumnBinding {
 
   def timestampColumnName: String
 
-  protected def milvusSchema: CollectionSchema
+  private[read] final lazy val milvusSchema: CollectionSchema =
+    CollectionSchema.parseFrom(task.schemaBytes)
 
   final def arrowColumnFor(sparkFieldName: String): String =
     arrowColumnNames.getOrElse(sparkFieldName, sparkFieldName)
@@ -98,6 +99,24 @@ sealed trait ColumnBinding {
       allocator
     )
   }
+
+  /** Sequential V3 scans use logical fields. The public physical reader still
+    * supports take.
+    */
+  private[read] final def openScan(
+      allocator: BufferAllocator,
+      scanSchemaBytes: Option[Array[Byte]]
+  ): SegmentReader =
+    this match {
+      case v3: V3ColumnBinding =>
+        SegmentReader.openLogical(
+          task,
+          scanSchemaBytes.getOrElse(task.schemaBytes),
+          v3.logicalIds,
+          allocator
+        )
+      case _: PhysicalColumnBinding => open(allocator)
+    }
 
   /** Whether the row at `rowIndex` of `batch` has been deleted.
     *
@@ -169,8 +188,6 @@ final case class PhysicalColumnBinding(
         "a physical binding needs resolved column groups"
       )
   }
-  protected val milvusSchema: CollectionSchema =
-    CollectionSchema.parseFrom(task.schemaBytes)
   override val arrowSchema: Schema = Schema.fromJSON(physical.arrowSchemaJson)
   private val names = arrowSchema.getFields.asScala.map(_.getName).toSet
   require(
@@ -223,13 +240,10 @@ final case class V3ColumnBinding(
     schema: StructType
 ) extends ColumnBinding {
 
-  protected val milvusSchema: CollectionSchema =
-    CollectionSchema.parseFrom(task.schemaBytes)
-
   private val fieldNameToId: Map[String, Long] =
     V3ColumnBinding.buildFieldNameToId(milvusSchema)
 
-  override val arrowSchema: Schema =
+  override lazy val arrowSchema: Schema =
     SchemaMapper.convertToArrowSchemaWithFieldIdNames(milvusSchema)
 
   override val columnNameFor: Long => Option[String] = id => Some(id.toString)
@@ -245,11 +259,13 @@ final case class V3ColumnBinding(
   override val timestampColumnName: String =
     V3ColumnBinding.TimestampColumnName
 
-  override lazy val neededColumns: Seq[String] = {
+  override lazy val neededColumns: Seq[String] = logicalIds.map(_.toString)
+
+  private[read] lazy val logicalIds: Seq[Long] = {
     val requested = if (task.neededFieldIds.nonEmpty) {
       val knownIds = (SchemaMapper.CanonicalSystemFields ++ milvusSchema.fields)
         .map(_.fieldID)
-        .toSet
+        .toSet ++ milvusSchema.structArrayFields.map(_.fieldID)
       val missingIds = task.neededFieldIds.filterNot(knownIds)
       if (missingIds.nonEmpty) {
         throw new IllegalArgumentException(
@@ -257,20 +273,20 @@ final case class V3ColumnBinding(
             s"; schema field IDs=${knownIds.toSeq.sorted.mkString(",")}"
         )
       }
-      task.neededFieldIds.map(_.toString)
+      task.neededFieldIds
     } else {
-      schema.fieldNames.toSeq.flatMap(arrowColumnNames.get)
+      schema.fieldNames.toSeq.flatMap(arrowColumnNames.get).map(_.toLong)
     }
-    if (!appliesDeletes) requested
+    if (!appliesDeletes) requested.distinct
     else {
       val pk = pkField
-        .map(_.fieldID.toString)
+        .map(_.fieldID)
         .getOrElse(
           throw new IllegalArgumentException(
             "applying deletes needs a primary key field in the schema"
           )
         )
-      (requested ++ Seq(pk, timestampColumnName)).distinct
+      (requested ++ Seq(pk, SchemaMapper.TimestampFieldId)).distinct
     }
   }
 }
@@ -290,13 +306,9 @@ object V3ColumnBinding {
   private[read] def buildFieldNameToId(
       milvusSchema: CollectionSchema
   ): Map[String, Long] = {
-    val userFieldNames = milvusSchema.fields.map(_.name).toSet
-    val systemFields = SystemFieldAliases.filterNot { case (alias, _) =>
-      userFieldNames.contains(alias)
-    }.toMap
-    val userFields = milvusSchema.fields.map { field =>
-      field.name -> field.fieldID
-    }.toMap
-    systemFields ++ userFields
+    val fields = milvusSchema.fields.map(f => f.name -> f.fieldID)
+    val parents = milvusSchema.structArrayFields.map(f => f.name -> f.fieldID)
+    // A declared collection field takes precedence over a system alias.
+    SystemFieldAliases.toMap ++ fields ++ parents
   }
 }

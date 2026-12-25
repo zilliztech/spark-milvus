@@ -6,13 +6,18 @@ import org.apache.spark.sql.types.{
   ArrayType,
   DataTypes,
   MetadataBuilder,
-  StructField
+  StructField,
+  StructType
 }
 import org.apache.spark.sql.types.{DataType => SparkDataType}
 
 import com.zilliz.milvus.storage.schema.{ArrowTypes, FieldMetadata, MilvusTypes}
 import com.zilliz.milvus.storage.DataParseException
-import io.milvus.grpc.schema.{DataType => MilvusDataType, FieldSchema}
+import io.milvus.grpc.schema.{
+  DataType => MilvusDataType,
+  FieldSchema,
+  StructArrayFieldSchema
+}
 
 /** Arrow type to Spark type, and the field metadata a Milvus field carries into
   * a Spark schema. The Milvus-to-Arrow half of the mapping is core's
@@ -35,6 +40,157 @@ object SparkTypes {
       nullable = fieldSchema.nullable,
       metadata = metadata(fieldSchema)
     )
+
+  // Check the complete pin even when Spark supplies a narrower schema.
+  private[connector] def validateField(field: FieldSchema): Unit = {
+    if (field.dataType == MilvusDataType.Array) arrayValue(field)
+    else {
+      require(
+        !field.elementNullable && field.typeSchema.isEmpty &&
+          field.dataType != MilvusDataType.ArrayOfVector,
+        s"Invalid field shape for ${field.name}"
+      )
+      if (MilvusTypes.isDenseVectorType(field.dataType)) validateVector(field)
+      else ArrowTypes.toArrowType(0, field.dataType)
+    }
+  }
+
+  private def validateVector(field: FieldSchema): Unit = {
+    require(
+      field.typeSchema.isEmpty && field.typeParams.count(_.key == "dim") == 1,
+      s"Invalid vector parameters for ${field.name}"
+    )
+    val maxDim = field.dataType match {
+      case MilvusDataType.FloatVector => Int.MaxValue / 4
+      case MilvusDataType.Float16Vector | MilvusDataType.BFloat16Vector =>
+        Int.MaxValue / 2
+      case _ => Int.MaxValue
+    }
+    require(
+      MilvusTypes.dimensionOf(field) <= maxDim,
+      s"vector width overflow for ${field.name}"
+    )
+  }
+
+  def structArray(
+      parent: StructArrayFieldSchema,
+      rawVectors: Boolean
+  ): StructField = {
+    require(
+      parent.fieldID > 1 && parent.name.nonEmpty && parent.fields.nonEmpty,
+      s"Invalid struct array ${parent.name}"
+    )
+    val prefix = parent.name + "["
+    val children = parent.fields.map { child =>
+      require(
+        child.fieldID > 1 && child.nullable == parent.nullable,
+        s"Invalid member ${child.name} of ${parent.name}"
+      )
+      val name =
+        if (child.name.startsWith(prefix) && child.name.endsWith("]"))
+          child.name.substring(prefix.length, child.name.length - 1)
+        else child.name
+      require(
+        name.nonEmpty && !name.contains("[") && !name.contains("]"),
+        s"Invalid member name ${child.name} of ${parent.name}"
+      )
+      val value: FieldSchema = child.copy(
+        name = name,
+        dataType = child.elementType,
+        nullable = child.elementNullable
+      )
+      val (dataType, member) = child.dataType match {
+        case MilvusDataType.Array =>
+          val (sparkType, leaf) = arrayValue(child)
+          sparkType -> value.copy(elementType = leaf)
+        case MilvusDataType.ArrayOfVector
+            if MilvusTypes.isDenseVectorType(child.elementType) =>
+          validateVector(value)
+          toDataType(value, rawVectors) -> value
+        case other =>
+          throw new DataParseException(s"Unsupported struct member $other")
+      }
+      StructField(name, dataType, member.nullable, metadata(member))
+    }
+    require(
+      children.map(_.name).distinct.size == children.size,
+      s"Duplicate member in ${parent.name}"
+    )
+    val parentMetadata = new MetadataBuilder()
+      .putLong(FieldMetadata.MilvusFieldIdMetadataKey, parent.fieldID)
+      .putLong(
+        FieldMetadata.MilvusDataTypeMetadataKey,
+        MilvusDataType.ArrayOfStruct.value
+      )
+      .build()
+    StructField(
+      parent.name,
+      ArrayType(StructType(children), containsNull = false),
+      parent.nullable,
+      parentMetadata
+    )
+  }
+
+  // Keep the Milvus leaf alongside the Spark type since widening loses its identity.
+  private def arrayValue(field: FieldSchema): (SparkDataType, MilvusDataType) =
+    if (field.elementType != MilvusDataType.Array) {
+      require(
+        field.typeSchema.isEmpty,
+        s"Unexpected nested type for ${field.name}"
+      )
+      arrayElementType(field.elementType) -> field.elementType
+    } else {
+      val leaf = field.typeSchema
+        .filter(_.nullable == field.nullable)
+        .flatMap(_.kind.arrayElement)
+        .filter(_.nullable == field.elementNullable)
+        .flatMap(_.kind.arrayElement)
+        .getOrElse(
+          throw new DataParseException(s"Missing nested type for ${field.name}")
+        )
+      ArrayType(
+        arrayElementType(leaf.getLeafType),
+        leaf.nullable
+      ) -> leaf.getLeafType
+    }
+
+  private[connector] def validateMetadata(
+      field: StructField,
+      expected: StructField,
+      nested: Boolean = false
+  ): Unit = {
+    def check(key: String, actual: Any, value: Any): Unit =
+      if (actual != value)
+        throw new IllegalArgumentException(
+          s"Field '${field.name}' has $key=$actual, but snapshot schema requires $value"
+        )
+
+    val metadata = expected.metadata
+    Seq(
+      FieldMetadata.MilvusDataTypeMetadataKey,
+      FieldMetadata.MilvusFieldIdMetadataKey,
+      FieldMetadata.MilvusVectorDimensionMetadataKey,
+      FieldMetadata.MilvusElementTypeMetadataKey
+    ).foreach { key =>
+      if (metadata.contains(key) && field.metadata.contains(key)) {
+        check(key, field.metadata.getLong(key), metadata.getLong(key))
+      } else if (nested && field.metadata.contains(key)) {
+        throw new IllegalArgumentException(
+          s"Unexpected $key for ${field.name}"
+        )
+      }
+    }
+    Seq(
+      FieldMetadata.MilvusPrimaryKeyMetadataKey,
+      FieldMetadata.MilvusPartitionKeyMetadataKey,
+      FieldMetadata.MilvusClusteringKeyMetadataKey
+    ).foreach { key =>
+      if (field.metadata.contains(key)) {
+        val value = metadata.contains(key) && metadata.getBoolean(key)
+        check(key, field.metadata.getBoolean(key), value)
+      }
+    }
+  }
 
   def metadata(fieldSchema: FieldSchema) = {
     val builder = new MetadataBuilder()
@@ -97,6 +253,8 @@ object SparkTypes {
     * [[fromArrow]]. There is no direct Milvus-to-Spark table.
     */
   def toDataType(fieldSchema: FieldSchema): SparkDataType = {
+    if (fieldSchema.dataType == MilvusDataType.Array)
+      return ArrayType(arrayValue(fieldSchema)._1, containsNull = true)
     // The Arrow kind is what decides the Spark type; the byte width it is
     // built with does not matter here, so a field without a dim maps too.
     val dim = fieldSchema.typeParams

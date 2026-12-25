@@ -113,12 +113,7 @@ object MilvusVectorColumn {
       new MilvusVectorArrayColumn(
         blobs,
         sparkType(milvusType, raw = false),
-        new MilvusVectorElementColumn(
-          blobs,
-          milvusType,
-          elementWidth,
-          dimension
-        ),
+        elementWidth,
         dimension,
         expected,
         milvusType
@@ -192,19 +187,19 @@ private final class VariableWidthBlobs(vector: VarBinaryVector)
   override def bytes(rowId: Int): Array[Byte] = vector.get(rowId)
 }
 
-/** A vector column seen as an array column: row `i` is the window `[i *
-  * dimension, i * dimension + dimension)` of the element column.
+/** Each present row exposes a window of dimension elements over the Arrow
+  * buffer.
   */
 private final class MilvusVectorArrayColumn(
     blobs: VectorBlobs,
     arrayType: DataType,
-    elements: ColumnVector,
+    elementWidth: Int,
     dimension: Int,
     expectedWidth: Int,
     milvusType: MilvusDataType
 ) extends ColumnVector(arrayType) {
 
-  override def close(): Unit = elements.close()
+  override def close(): Unit = ()
 
   override def hasNull: Boolean = blobs.nullCount > 0
 
@@ -224,10 +219,24 @@ private final class MilvusVectorArrayColumn(
           s"$expectedWidth bytes a row, but row $rowId stores $width"
       )
     }
-    new ColumnarArray(elements, rowId * dimension, dimension)
+    val start = blobs.startOf(rowId)
+    val elements = new MilvusVectorElementColumn(blobs.buffer, milvusType) {
+      override protected def byteOffsetOf(index: Int): Long =
+        start + index.toLong * elementWidth
+    }
+    new ColumnarArray(elements, 0, dimension)
   }
 
-  override def getChild(ordinal: Int): ColumnVector = elements
+  // Direct child access uses a column-wide index. Array reads never need it.
+  private lazy val child =
+    new MilvusVectorElementColumn(blobs.buffer, milvusType) {
+      override protected def byteOffsetOf(index: Int): Long =
+        blobs.startOf(
+          index / dimension
+        ) + (index % dimension).toLong * elementWidth
+    }
+
+  override def getChild(ordinal: Int): ColumnVector = child
 
   override def getBoolean(rowId: Int): Boolean = unsupported("boolean")
   override def getByte(rowId: Int): Byte = unsupported("byte")
@@ -248,30 +257,15 @@ private final class MilvusVectorArrayColumn(
     )
 }
 
-/** The elements of every vector in the column, laid end to end. Index `i` is
-  * element `i % dimension` of row `i / dimension`, which is where it already
-  * sits in the Arrow buffer, so nothing is moved. Half precision is widened
-  * here, one element per call, rather than by materializing the column.
-  */
-private final class MilvusVectorElementColumn(
-    blobs: VectorBlobs,
-    milvusType: MilvusDataType,
-    elementWidth: Int,
-    dimension: Int
+/** Decodes individual elements directly from the borrowed Arrow buffer. */
+private abstract class MilvusVectorElementColumn(
+    buffer: ArrowBuf,
+    milvusType: MilvusDataType
 ) extends ColumnVector(
       if (milvusType == Int8Vector) ShortType else FloatType
     ) {
 
-  private val buffer = blobs.buffer
-
-  /** Where element `index` sits in the buffer. Index `index` is element `index
-    * % dimension` of row `index / dimension`, and a row starts wherever its
-    * layout says — `rowId * width` when the width is fixed, the offset buffer's
-    * entry when it is not.
-    */
-  private def byteOffsetOf(index: Int): Long =
-    blobs.startOf(index / dimension) +
-      (index % dimension).toLong * elementWidth
+  protected def byteOffsetOf(index: Int): Long
 
   override def close(): Unit = ()
 

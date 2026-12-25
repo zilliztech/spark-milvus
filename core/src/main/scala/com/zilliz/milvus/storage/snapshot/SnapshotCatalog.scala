@@ -12,7 +12,6 @@ import com.zilliz.milvus.storage.manifest.{
 }
 import com.zilliz.milvus.storage.path.StoragePath
 import com.zilliz.milvus.storage.snapshot.json.{
-  CollectionSchemaJson,
   ManifestContentJson,
   ManifestItemJson,
   SnapshotJson,
@@ -194,8 +193,6 @@ object SnapshotCatalog extends Logging {
         return bad(s"Unsupported Milvus snapshot format version $v")
       case None => return bad("snapshot is missing format_version")
     }
-    try metadata.collection.schema.validateSupportedFields()
-    catch { case e: UnsupportedSnapshotSchemaField => return Left(e) }
     val v3Items = metadata.storageV2ManifestList.getOrElse(Seq.empty)
     if (metadata.manifestList.isEmpty && v3Items.isEmpty) {
       if (
@@ -287,6 +284,10 @@ object SnapshotCatalog extends Logging {
       entries: Seq[SnapshotSegmentEntry],
       endpoint: String
   ): Snapshot = {
+    lazy val knownIds = snapshot.schema.fields.iterator.map(_.fieldID).toSet ++
+      snapshot.schema.structArrayFields.flatMap(parent =>
+        parent.fieldID +: parent.fields.map(_.fieldID)
+      )
     val definitions = metadata.indexes.map(_.map(_.toIndex).toVector)
     definitions.foreach(_.foreach { index =>
       require(
@@ -294,7 +295,7 @@ object SnapshotCatalog extends Logging {
         s"collection index ${index.indexId} belongs to collection ${index.collectionId}, expected ${snapshot.collectionId}"
       )
       require(
-        snapshot.schema.fields.exists(_.fieldID == index.fieldId),
+        knownIds(index.fieldId),
         s"collection index ${index.indexId} names unknown field ${index.fieldId}"
       )
     })
@@ -504,7 +505,6 @@ object SnapshotCatalog extends Logging {
         try ProtoSchema.parseFrom(schemaBytes)
         catch { case e: Exception => return Left(e) }
       validateDynamicFieldSchema(name, schema)
-      validateStructArrayFields(schema)
       val segments = v3
       val invalidIds =
         segments.iterator.map(_.id).filter(_ <= 0L).toSeq.distinct.sorted
@@ -542,15 +542,6 @@ object SnapshotCatalog extends Logging {
         )
       )
     } catch { case NonFatal(e) => Left(e) }
-
-  private def validateStructArrayFields(schema: ProtoSchema): Unit =
-    if (schema.structArrayFields.nonEmpty) {
-      throw CollectionSchemaJson.unsupportedStructArrayFields(
-        schema.name,
-        schema.structArrayFields.map(field => Option(field.name).getOrElse("")),
-        schema.structArrayFields.size
-      )
-    }
 
   /** A dynamic field is a stored JSON column with a service-assigned field ID.
     * The ID cannot be reconstructed from the other fields after schema

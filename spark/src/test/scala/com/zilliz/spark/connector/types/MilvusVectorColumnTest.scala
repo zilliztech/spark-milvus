@@ -1,7 +1,10 @@
 package com.zilliz.spark.connector.types
 
+import java.nio.{ByteBuffer, ByteOrder}
+import scala.util.Using
+
 import org.apache.arrow.memory.RootAllocator
-import org.apache.arrow.vector.FixedSizeBinaryVector
+import org.apache.arrow.vector.{FixedSizeBinaryVector, VarBinaryVector}
 import org.apache.spark.sql.types.{ArrayType, BinaryType, FloatType, ShortType}
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
@@ -46,9 +49,10 @@ class MilvusVectorColumnTest extends AnyFunSuite with Matchers {
 
       val first = column.getArray(0)
       first.numElements() shouldBe 4
-      (0 until 4).map(first.getFloat) shouldBe a
       val second = column.getArray(1)
+      (0 until 4).map(first.getFloat) shouldBe a
       (0 until 4).map(second.getFloat) shouldBe b
+      (0 until 8).map(column.getChild(0).getFloat) shouldBe (a ++ b)
     }
   }
 
@@ -135,6 +139,32 @@ class MilvusVectorColumnTest extends AnyFunSuite with Matchers {
         )
       column.dataType shouldBe BinaryType
       column.getBinary(0) shouldBe bytes
+    }
+  }
+
+  test(
+    "nullable vectors keep their row when flattened element offsets exceed Int"
+  ) {
+    val dim = 32768
+    val rows = Seq(0, 65536, 131072)
+    Using.resource(new RootAllocator()) { allocator =>
+      Using.resource(new VarBinaryVector("embedding", allocator)) { vector =>
+        vector.allocateNew(3 * dim * 4, rows.last + 1)
+        val bytes = ByteBuffer.allocate(dim * 4).order(ByteOrder.LITTLE_ENDIAN)
+        rows.zipWithIndex.foreach { case (row, i) =>
+          bytes.putFloat(0, i + 1f)
+          bytes.putFloat(bytes.capacity() - 4, i + 4f)
+          vector.setSafe(row, bytes.array())
+        }
+        vector.setValueCount(rows.last + 1)
+        val column =
+          MilvusVectorColumn(vector, DataType.FloatVector, dim, raw = false)
+        val arrays = rows.map(column.getArray)
+        arrays.zipWithIndex.reverse.foreach { case (array, i) =>
+          array.getFloat(0) shouldBe (i + 1f)
+          array.getFloat(dim - 1) shouldBe (i + 4f)
+        }
+      }
     }
   }
 

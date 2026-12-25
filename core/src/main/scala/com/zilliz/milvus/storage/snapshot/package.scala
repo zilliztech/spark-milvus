@@ -5,9 +5,7 @@ package com.zilliz.milvus.storage
   * SnapshotCatalog, DeltaLogFile, CollectionIndex, SegmentIndex and
   * SegmentIndexes. SnapshotSource resolves the input once; SnapshotCatalog
   * validates its JSON and segment Avro records, including persisted index
-  * identity and file locations. It rejects snapshots declaring non-empty
-  * `struct_array_fields` (`ARRAY<STRUCT>`) before reading segment Avro records
-  * or validating collection indexes. Every V3 location must have a segment Avro
+  * identity and file locations. Every V3 location must have a segment Avro
   * record, and a nonempty segment_ids declaration must match those records. V3
   * manifest references carry a nonnegative 64-bit version; version zero
   * describes the initial empty state, and latest-version references are not

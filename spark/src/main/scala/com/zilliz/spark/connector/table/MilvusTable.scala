@@ -12,9 +12,9 @@ import org.apache.spark.sql.connector.catalog.{
 }
 import org.apache.spark.sql.connector.read.ScanBuilder
 import org.apache.spark.sql.types.{
+  ArrayType,
   DataType,
   MetadataBuilder,
-  StructField,
   StructType
 }
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
@@ -95,80 +95,57 @@ case class MilvusTable(
         .map(field => field.name -> field)
         .toMap
 
-    def conflictingMetadata(
-        field: StructField,
-        key: String,
-        expected: Any,
-        actual: Any
-    ): Nothing =
-      throw new IllegalArgumentException(
-        s"Field '${field.name}' has $key=$actual, but snapshot schema requires $expected"
-      )
-
+    val parents = snapshot.schema.structArrayFields.map(p => p.name -> p).toMap
     val fields = baseSchema.fields.map { field =>
-      collectionFieldByName.get(field.name) match {
-        case Some(collectionField) =>
-          val expectedType = SparkTypes.toDataType(
-            collectionField,
-            rawVectors
-          )
-          if (field.dataType != expectedType) {
-            throw new IllegalArgumentException(
-              s"Field '${field.name}' has Spark type ${field.dataType.catalogString}, " +
-                s"but snapshot field ${collectionField.fieldID} requires ${expectedType.catalogString}"
-            )
-          }
-          val collectionMetadata = SparkTypes.metadata(collectionField)
-          val metadataBuilder = new MetadataBuilder()
-            .withMetadata(field.metadata)
-
-          Seq(
-            FieldMetadata.MilvusDataTypeMetadataKey,
-            FieldMetadata.MilvusFieldIdMetadataKey,
-            FieldMetadata.MilvusVectorDimensionMetadataKey
-          ).foreach { key =>
-            if (collectionMetadata.contains(key)) {
-              val expected = collectionMetadata.getLong(key)
-              if (field.metadata.contains(key)) {
-                val actual = field.metadata.getLong(key)
-                if (actual != expected) {
-                  conflictingMetadata(field, key, expected, actual)
-                }
-              } else {
-                metadataBuilder.putLong(key, expected)
-              }
-            }
-          }
-
-          Seq(
-            FieldMetadata.MilvusPrimaryKeyMetadataKey,
-            FieldMetadata.MilvusPartitionKeyMetadataKey,
-            FieldMetadata.MilvusClusteringKeyMetadataKey
-          ).foreach { key =>
-            val expected = collectionMetadata.contains(key) &&
-              collectionMetadata.getBoolean(key)
-            if (field.metadata.contains(key)) {
-              val actual = field.metadata.getBoolean(key)
-              if (actual != expected) {
-                conflictingMetadata(field, key, expected, actual)
-              }
-            } else if (expected) {
-              metadataBuilder.putBoolean(key, true)
-            }
-          }
-
-          field.copy(
-            nullable = collectionField.nullable,
-            metadata = metadataBuilder.build()
-          )
-        case None =>
+      val expected = collectionFieldByName
+        .get(field.name)
+        .map(SparkTypes.toStructField(_, rawVectors))
+        .orElse(
+          parents.get(field.name).map(SparkTypes.structArray(_, rawVectors))
+        )
+        .getOrElse {
+          val available =
+            (collectionFieldByName.keySet ++ parents.keySet).toSeq.sorted
           throw new IllegalArgumentException(
-            s"Field '${field.name}' is not present in snapshot schema; available fields: ${collectionFieldByName.keys.toSeq.sorted
+            s"Field '${field.name}' is not present in snapshot schema; available fields: ${available
                 .mkString(", ")}"
           )
+        }
+      val metadata = expected.metadata
+      // Spark DDL omits child metadata and can relax nullability. Restore both
+      // from the snapshot after checking the names and types of struct members.
+      val nested = parents.contains(field.name)
+      val matches =
+        if (nested)
+          DataType.equalsIgnoreNullability(field.dataType, expected.dataType)
+        else field.dataType == expected.dataType
+      if (!matches) {
+        val id = metadata.getLong(FieldMetadata.MilvusFieldIdMetadataKey)
+        throw new IllegalArgumentException(
+          s"Field '${field.name}' has Spark type ${field.dataType.catalogString}, " +
+            s"but snapshot field $id requires ${expected.dataType.catalogString}"
+        )
       }
-    }
 
+      SparkTypes.validateMetadata(field, expected, nested)
+      (field.dataType, expected.dataType) match {
+        case (
+              ArrayType(actual: StructType, _),
+              ArrayType(members: StructType, _)
+            ) =>
+          actual.fields.zip(members.fields).foreach { case (child, member) =>
+            SparkTypes.validateMetadata(child, member, nested = true)
+          }
+        case _ =>
+      }
+
+      expected.copy(metadata =
+        new MetadataBuilder()
+          .withMetadata(field.metadata)
+          .withMetadata(metadata)
+          .build()
+      )
+    }
     StructType(fields)
   }
 

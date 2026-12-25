@@ -56,6 +56,12 @@ class MilvusScan(
     with Logging {
   private val milvusOption = MilvusOption(options)
   private val physicalRead = MilvusOption.isPhysicalRead(options)
+  private val rawVectors = MilvusOption.readVectorRaw(options)
+  private[read] val projection = NestedProjection(
+    snapshot.schema,
+    schema,
+    rawVectors
+  )
   override def collectionSchema = snapshot.schema
   override def segmentOptions: Map[String, String] = milvusOption.options.toMap
   override def segmentPredicate: Option[PredicateExpr] = pushedExpression
@@ -72,7 +78,8 @@ class MilvusScan(
     cachedColumns
   }
 
-  private val predicateSchema = Option(planningSchema).getOrElse(schema)
+  private val predicateSchema =
+    Option(planningSchema).getOrElse(projection.output)
   private val runtimePrimaryKey =
     snapshot.primaryKeyField.filter(field =>
       field.dataType == MilvusDataType.Int64 ||
@@ -108,9 +115,9 @@ class MilvusScan(
     * makes a broadcast join possible for a small collection.
     */
   override def estimateStatistics(): Statistics =
-    MilvusScan.statisticsFor(planInputPartitions(), schema)
+    MilvusScan.statisticsFor(planInputPartitions(), readSchema())
 
-  override def readSchema(): StructType = schema
+  override def readSchema(): StructType = projection.output
 
   override def toBatch: Batch = this
 
@@ -130,7 +137,7 @@ class MilvusScan(
     */
   override def filterAttributes(): Array[NamedReference] =
     runtimePrimaryKey
-      .filter(field => schema.fieldNames.contains(field.name))
+      .filter(field => readSchema().fieldNames.contains(field.name))
       .map(field => Array(Expressions.column(field.name)))
       .getOrElse(Array.empty[NamedReference])
 
@@ -344,14 +351,15 @@ class MilvusScan(
       )
       OperationalMetrics.phase(operation, "reading")
       new MilvusPartitionReaderFactory(
-        schema,
-        MilvusOption.readVectorRaw(options),
+        readSchema(),
+        rawVectors,
         pushedExpression,
         pushedLimit,
         snapshotId =
           if (physicalRead) snapshot.id.getOrElse(0L)
           else 0L,
-        operationToken = Some(operation)
+        operationToken = Some(operation),
+        scanSchemaBytes = projection.schemaBytes
       )
     } catch {
       case failure: Throwable =>

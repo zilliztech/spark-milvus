@@ -143,6 +143,14 @@ ${storage_native_member}"
   list(FILTER storage_sources EXCLUDE REGEX "/src/format/bridge/.*\\.(cpp|cc)$")
   list(FILTER storage_sources EXCLUDE REGEX "/src/jni/.*\\.cpp$")
   add_library(milvus-storage SHARED ${storage_sources})
+  # The tracing provider reports the pinned engine's project version.
+  file(STRINGS "${storage_cpp}/CMakeLists.txt" storage_project
+    REGEX "^project\\(milvus-storage VERSION ")
+  if(NOT storage_project MATCHES "^project\\(milvus-storage VERSION ([0-9]+\\.[0-9]+\\.[0-9]+)\\)$")
+    message(FATAL_ERROR "Cannot determine the pinned milvus-storage version")
+  endif()
+  target_compile_definitions(milvus-storage PRIVATE MILVUS_STORAGE_VERSION="${CMAKE_MATCH_1}")
+  include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/LogicalProto.cmake")
   target_compile_features(milvus-storage PUBLIC cxx_std_20)
   target_include_directories(milvus-storage PUBLIC
     "${storage_cpp}/include"

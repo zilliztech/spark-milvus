@@ -5,9 +5,12 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.util.{Collections, Comparator}
 import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.apache.arrow.memory.RootAllocator
+import org.apache.arrow.vector.BigIntVector
 import org.apache.avro.file.{DataFileStream, DataFileWriter}
 import org.apache.avro.generic.{
   GenericDatumReader,
@@ -16,6 +19,8 @@ import org.apache.avro.generic.{
 }
 import org.apache.avro.io.{DecoderFactory, EncoderFactory}
 import org.apache.spark.sql.{AnalysisException, DataFrame, SparkSession}
+import org.apache.spark.sql.types.{LongType, StructField, StructType}
+import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.TaskContext
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.BeforeAndAfterAll
@@ -29,13 +34,16 @@ import com.zilliz.milvus.storage.manifest.{
   SnapshotSegmentFixture,
   SnapshotSegmentSchema
 }
+import com.zilliz.milvus.storage.read.exec.SegmentReader
 import com.zilliz.spark.connector.options.MilvusOption
+import com.zilliz.spark.connector.table.MilvusTables
 import com.zilliz.spark.connector.testkit.LocalMilvusCollection
-import com.zilliz.spark.connector.types.RowIdentity
+import com.zilliz.spark.connector.types.{RowIdentity, SparkTypes}
 import io.milvus.grpc.schema.{DataType, FieldSchema}
+import io.milvus.storage.MilvusStorageException
 
-/** Public file reads against frozen V3 data. Every destructive case changes
-  * only a temporary copy; no writer or online service prepares it.
+/** Public file reads against local V3 data, including nested segments written
+  * through the Storage JNI writer.
   */
 class V3ReadContractTest extends AnyFunSuite with BeforeAndAfterAll {
   private val mapper = new ObjectMapper()
@@ -76,13 +84,19 @@ class V3ReadContractTest extends AnyFunSuite with BeforeAndAfterAll {
 
   override def afterAll(): Unit = if (spark != null) spark.stop()
 
-  private def fixture(body: (Path, Map[String, String]) => Unit): Unit = {
+  private def fixture(body: (Path, Map[String, String]) => Unit): Unit =
+    withRoot(root => body(root, LocalMilvusCollection.load("basic", root)))
+
+  private def logicalFixture(body: (Path, Map[String, String]) => Unit): Unit =
+    withRoot(root => LogicalFixtures.foreach(root)(body))
+
+  private def withRoot(body: Path => Unit): Unit = {
     assume(
       available,
       "the native libraries and a compatible Arrow JVM are required"
     )
     val root = Files.createTempDirectory("v3-read-contract-")
-    try body(root, LocalMilvusCollection.load("basic", root))
+    try body(root)
     finally {
       val paths = Files.walk(root)
       try paths.sorted(Comparator.reverseOrder[Path]()).forEach(Files.delete(_))
@@ -490,6 +504,395 @@ class V3ReadContractTest extends AnyFunSuite with BeforeAndAfterAll {
     }
   }
 
+  private def addAvroL0(
+      root: Path,
+      id: Long,
+      partition: Long,
+      channel: String,
+      bytes: Array[Byte],
+      rows: Long
+  ): Unit = {
+    val key = s"files/delta_log/10/$partition/$id/7"
+    val log = root.resolve(key)
+    Files.createDirectories(log.getParent)
+    Files.write(log, bytes)
+    val path = s"files/snapshots/10/manifests/1/$id.avro"
+    Files.createDirectories(root.resolve(path).getParent)
+    Files.write(
+      root.resolve(path),
+      SnapshotSegmentFixture.encode(
+        segmentId = id,
+        partitionId = partition,
+        rows = 0L,
+        storageVersion = 0L,
+        segmentLevel = 1L,
+        channelName = channel,
+        deltaLogs = Seq(FieldBinlogEntry(0L, Seq(BinlogEntry(7L, key, rows))))
+      )
+    )
+    metadata(root)(_.withArray("manifest_list").add(path))
+  }
+
+  private def logicalTask(settings: Map[String, String]) = {
+    val input = new CaseInsensitiveStringMap(settings.asJava)
+    MilvusTables
+      .load(input, None)
+      .newScanBuilder(input)
+      .build()
+      .asInstanceOf[MilvusScan]
+      .segmentPartitions()
+      .head
+      .task
+  }
+
+  test("metrics remain available after a failed logical read") {
+    logicalFixture { (_, settings) =>
+      val task = logicalTask(settings)
+      val schema = LogicalFixtures.collection
+      // Column 110 stores Int32 arrays. Asking for Bool fails while decoding.
+      val wrong = schema.copy(fields = schema.fields.map {
+        case f if f.fieldID == 110 => f.copy(elementType = DataType.Bool)
+        case f                     => f
+      })
+      Using.resource(new RootAllocator()) { allocator =>
+        Using.resource(
+          SegmentReader
+            .openLogical(task, wrong.toByteArray, Seq(110L), allocator)
+        ) { reader =>
+          intercept[MilvusStorageException](reader.next())
+          assert(reader.metrics.batches == 0)
+        }
+      }
+    }
+  }
+
+  test(
+    "logical struct lists retain child offsets, nulls and selected physical positions"
+  ) {
+    logicalFixture { (_, settings) =>
+      val task =
+        logicalTask(settings.updated(MilvusOption.ReadBatchMaxRows, "2"))
+      val collection = LogicalFixtures.collection
+      val parent = collection.structArrayFields.head
+      for (raw <- Seq(false, true)) {
+        Using.resource(new RootAllocator()) { allocator =>
+          val fields = Seq(
+            SparkTypes.structArray(parent, raw),
+            StructField(MetadataColumns.RowOffset, LongType, nullable = false),
+            SparkTypes.toStructField(
+              collection.fields.find(_.fieldID == 111).get
+            )
+          )
+          val segment = SegmentReader.openLogical(
+            task,
+            task.schemaBytes,
+            Seq(102L, 100L, 111L),
+            allocator
+          )
+          val reader = new MilvusColumnarPartitionReader(
+            StructType(fields),
+            segment,
+            collection,
+            (root, i) =>
+              root.getVector("100").asInstanceOf[BigIntVector].get(i) == 43L,
+            Map("items" -> "102", "native" -> "111"),
+            raw,
+            20L,
+            30L
+          )
+          val offsets = List.newBuilder[Long]
+          var batches = 0
+          try {
+            while (reader.next()) {
+              val batch = reader.get()
+              batches += 1
+              assert(batch.numRows() <= 2)
+              for (i <- 0 until batch.numRows()) {
+                val offset = batch.column(1).getLong(i)
+                offsets += offset
+                val items = batch.column(0)
+                offset match {
+                  case 1 => assert(items.isNullAt(i))
+                  case 2 => assert(items.getArray(i).numElements() == 0)
+                  case _ =>
+                    val values = items.getArray(i)
+                    assert(values.numElements() == 2)
+                    val first = values.getStruct(0, parent.fields.size)
+                    val second = values.getStruct(1, parent.fields.size)
+                    assert(first.getInt(0) == 1 && second.getInt(0) == 2)
+                    assert(second.isNullAt(3) == (offset == 0))
+                    assert(second.isNullAt(1))
+                    if (offset == 0) {
+                      assert(first.getArray(1).getLong(0) == 3L)
+                      assert(first.getArray(1).isNullAt(1))
+                      assert(batch.column(2).getArray(i).isNullAt(1))
+                    } else assert(first.getArray(1).numElements() == 0)
+                    if (raw) {
+                      val prefix = first.getBinary(2).take(2)
+                      assert(
+                        prefix.sameElements(
+                          Array[Byte](120, (offset * 2).toByte)
+                        )
+                      )
+                    } else {
+                      val bits = java.lang.Float.floatToRawIntBits(
+                        first.getArray(2).getFloat(0)
+                      )
+                      assert(bits == 120 + 512 * offset)
+                      assert(first.getArray(8).getShort(0) == 126)
+                      assert(first.getBinary(10).length == 2)
+                    }
+                }
+              }
+            }
+            assert(offsets.result() == List(0L, 1L, 2L, 4L))
+            assert(batches >= 3)
+            assert(segment.metrics.copies > 0)
+          } finally reader.close()
+          assert(segment.metrics.copiedBytes > 0)
+          assert(allocator.getAllocatedMemory == 0L)
+        }
+      }
+    }
+  }
+
+  test("SQL projects, indexes, filters and explodes struct arrays") {
+    logicalFixture { (_, settings) =>
+      def query(sql: String) = spark.sql(sql).collect()
+      read(settings).createOrReplaceTempView("milvus_collection")
+      try {
+        val whole = query("""
+            SELECT f100, items FROM milvus_collection ORDER BY f100
+          """)
+        assert(whole.head.getSeq[Any](1).size == 2)
+        assert(whole(1).isNullAt(1))
+        assert(whole(2).getSeq[Any](1).isEmpty)
+
+        val scores = query("""
+            SELECT f100, items.score AS scores
+            FROM milvus_collection ORDER BY f100
+          """)
+        assert(
+          scores.map(_.getLong(0)).toList == List(40L, 41L, 42L, 43L, 44L)
+        )
+        assert(scores.head.getSeq[Int](1) == Seq(1, 2))
+        assert(scores(1).isNullAt(1))
+        assert(scores(2).getSeq[Int](1).isEmpty)
+
+        val first = query("""
+            SELECT items[0].score, items[0].tags[0], items[0].float0[0]
+            FROM milvus_collection WHERE f100 = 40
+          """).head
+        assert(first.getInt(0) == 1 && first.getLong(1) == 3L)
+        assert(java.lang.Float.floatToRawIntBits(first.getFloat(2)) == 120)
+
+        val all = query("SELECT * FROM milvus_collection ORDER BY f100")
+        assert(
+          all.map(_.getAs[Long]("f100")).toList == List(40L, 41L, 42L, 43L, 44L)
+        )
+        assert(
+          all.map(r => r.get(r.fieldIndex("items"))).toList == whole
+            .map(_.get(1))
+            .toList
+        )
+
+        val filtered = query("""
+            SELECT f100, get(items, 0).tags
+            FROM milvus_collection WHERE get(items, 0).score = 1 ORDER BY f100
+          """)
+        assert(filtered.map(_.getLong(0)).toList == List(40L, 43L, 44L))
+        assert(filtered.head.getSeq[java.lang.Long](1) == Seq(3L, null))
+        assert(filtered.tail.forall(_.getSeq[Long](1).isEmpty))
+
+        val exploded = query("""
+            SELECT f100, item.score, item.tags, item.float0
+            FROM milvus_collection
+            LATERAL VIEW explode(items) t AS item
+            ORDER BY f100, item.score
+          """)
+        assert(
+          exploded.map(r => (r.getLong(0), r.getInt(1))).toList ==
+            List(40L -> 1, 40L -> 2, 43L -> 1, 43L -> 2, 44L -> 1, 44L -> 2)
+        )
+        assert(exploded.head.getSeq[java.lang.Long](2) == Seq(3L, null))
+        assert(exploded(1).isNullAt(2))
+        assert(exploded(2).getSeq[Long](2).isEmpty)
+        assert(exploded(3).getSeq[Long](2) == Seq(7L))
+        assert(
+          exploded
+            .map(r =>
+              java.lang.Float.floatToRawIntBits(r.getSeq[Float](3).head)
+            )
+            .toList ==
+            List(0, 1, 6, 7, 8, 9).map(i => 120 + 256 * i)
+        )
+
+        val outer = query("""
+            SELECT f100, item.score
+            FROM milvus_collection
+            LATERAL VIEW OUTER explode(items) t AS item
+            WHERE item IS NULL ORDER BY f100
+          """)
+        assert(outer.map(_.getLong(0)).toList == List(41L, 42L))
+        assert(outer.forall(_.isNullAt(1)))
+      } finally spark.catalog.dropTempView("milvus_collection")
+    }
+  }
+
+  test(
+    "logical V3 scans retain nested offsets and apply hidden deletes and filters"
+  ) {
+    withRoot { root =>
+      val session = spark
+      import session.implicits._
+      val delta = BinlogFixture.encode(
+        parquetBytes(
+          root,
+          "logical-delete",
+          Seq(42L -> 15L, 43L -> 15L).toDF("pk", "ts")
+        ),
+        dataType = DataType.Int64.value,
+        extras = """{"version":"MULTI_FIELD"}""",
+        eventType = 2
+      )
+      LogicalFixtures.foreach(root) { (dir, settings) =>
+        addAvroL0(dir, 42L, -1L, "source", delta, 2L)
+        val live = read(settings)
+        val rows = live
+          .where("f100 >= 40")
+          .selectExpr("_row_offset", "items", "f101", "encoded", "native")
+          .orderBy("_row_offset")
+          .collect()
+        assert(rows.map(_.getLong(0)).toList == List(0L, 1L, 3L, 4L))
+        assert(rows(1).isNullAt(1) && rows(1).isNullAt(2))
+        assert(rows(2).getString(2) == "café")
+        assert(rows(0).getSeq[Int](3) == Seq(1, 2))
+        assert(rows(0).getSeq[Integer](4)(1) == null)
+        val selected = live
+          .where("f100 IN (40, 43) AND items[0].score = 1")
+          .selectExpr(
+            "items[0].float0[0]",
+            "items[1].float1",
+            "items[0].tags",
+            "_timestamp"
+          )
+          .orderBy("_timestamp")
+          .collect()
+        assert(selected.length == 2 && selected.head.isNullAt(1))
+        assert(selected.head.getSeq[java.lang.Long](2).head == 3L)
+        assert(
+          java.lang.Float.floatToRawIntBits(
+            selected.last.getFloat(0)
+          ) == 120 + 6 * 256
+        )
+        assert(selected.last.getLong(3) == 15L)
+        val physical = read(
+          settings.updated(MilvusOption.ReadMode, MilvusOption.ReadModePhysical)
+        )
+        assert(physical.count() == 5L)
+        assert(
+          physical
+            .where("f100 = 42")
+            .selectExpr("size(items)")
+            .head()
+            .getInt(0) == 0
+        )
+      }
+    }
+  }
+
+  private def isolatedVector(dir: Path): Path = {
+    val segment = dir.resolve("partition/segment")
+    val input = new DataFileStream[GenericRecord](
+      Files.newInputStream(segment.resolve("_metadata/manifest-1.avro")),
+      new GenericDatumReader[GenericRecord]()
+    )
+    def records(record: GenericRecord, key: String) =
+      record.get(key).asInstanceOf[java.util.List[GenericRecord]].asScala
+    try {
+      val files = records(input.next(), "column_groups")
+        .filter { group =>
+          group
+            .get("columns")
+            .asInstanceOf[java.util.List[CharSequence]]
+            .asScala
+            .map(_.toString)
+            .toList == List("120")
+        }
+        .flatMap(group => records(group, "files"))
+      assert(files.size == 1)
+      segment.resolve("_data").resolve(files.head.get("path").toString)
+    } finally input.close()
+  }
+
+  test(
+    "logical Catalyst pruning skips an unavailable vector and preserves whole parents"
+  ) {
+    logicalFixture { (dir, settings) =>
+      def source = read(settings)
+      def full = source
+        .selectExpr("_row_offset", "items")
+        .orderBy("_row_offset")
+        .collect()
+        .toList
+      def vector = source
+        .where("f100 = 40")
+        .selectExpr("items[0].float0[0]")
+        .head()
+        .getFloat(0)
+      val baseline = full
+      assert(java.lang.Float.floatToRawIntBits(vector) == 120)
+      val path = isolatedVector(dir)
+      val held = Files.move(path, dir.resolve("withheld"))
+      try {
+        val selected = source
+          .where("items[0].score = 1 AND f100 IN (40, 43)")
+          .selectExpr("items[0].tags AS tags", "_row_offset")
+          .orderBy("_row_offset")
+        assert(selected.columns.toList == List("tags", "_row_offset"))
+        val rows = selected.collect()
+        assert(rows.map(_.getLong(1)).toList == List(0L, 3L))
+        assert(rows.head.getSeq[java.lang.Long](0) == Seq(3L, null))
+        assert(rows.last.getSeq[Long](0).isEmpty)
+        val empty =
+          source.where("f100 = 99").selectExpr("items[0].tags AS tags")
+        assert(empty.schema("tags").dataType.sql == "ARRAY<BIGINT>")
+        assert(empty.collect().isEmpty)
+        val physical = read(
+          settings.updated(
+            MilvusOption.ReadMode,
+            MilvusOption.ReadModePhysical
+          )
+        )
+        val tags = physical
+          .selectExpr("_row_offset", "items.tags")
+          .orderBy("_row_offset")
+          .collect()
+        assert(
+          tags.length == 5 && tags(1)
+            .isNullAt(1) && tags(2).getSeq[Any](1).isEmpty
+        )
+        val sibling =
+          read(settings.updated(MilvusOption.ReadVectorRaw, "true"))
+            .where("f100 = 44")
+            .selectExpr("items[0].float1")
+            .head()
+            .getAs[Array[Byte]](0)
+        assert(sibling.toSeq == Seq[Byte](121, 8, 0, 0, 0, 0, 0, 0))
+        val missingVector = intercept[Exception](vector)
+        val missingParent = intercept[Exception](full)
+        Seq(missingVector, missingParent).foreach { failure =>
+          assert(
+            messages(failure).contains(path.getFileName.toString),
+            messages(failure)
+          )
+        }
+      } finally Files.move(held, path)
+      assert(java.lang.Float.floatToRawIntBits(vector) == 120)
+      assert(full == baseline)
+    }
+  }
+
   private def parquetBytes(
       root: Path,
       name: String,
@@ -533,36 +936,9 @@ class V3ReadContractTest extends AnyFunSuite with BeforeAndAfterAll {
         extras = """{"version":"MULTI_FIELD"}""",
         eventType = 2
       )
-      def addAvroL0(
-          id: Long,
-          partition: Long,
-          channel: String,
-          bytes: Array[Byte],
-          rows: Long
-      ): Unit = {
-        val key = s"files/delta_log/10/$partition/$id/7"
-        val log = root.resolve(key)
-        Files.createDirectories(log.getParent)
-        Files.write(log, bytes)
-        val path = s"files/snapshots/10/manifests/1/$id.avro"
-        Files.write(
-          root.resolve(path),
-          SnapshotSegmentFixture.encode(
-            segmentId = id,
-            partitionId = partition,
-            rows = 0L,
-            storageVersion = 0L,
-            segmentLevel = 1L,
-            channelName = channel,
-            deltaLogs =
-              Seq(FieldBinlogEntry(0L, Seq(BinlogEntry(7L, key, rows))))
-          )
-        )
-        metadata(root)(_.withArray("manifest_list").add(path))
-      }
-      addAvroL0(42L, -1L, "source-channel", singleField, 3L)
-      addAvroL0(43L, 20L, "other-channel", multiField, 2L)
-      addAvroL0(44L, 21L, "other-channel", singleField, 3L)
+      addAvroL0(root, 42L, -1L, "source-channel", singleField, 3L)
+      addAvroL0(root, 43L, 20L, "other-channel", multiField, 2L)
+      addAvroL0(root, 44L, 21L, "other-channel", singleField, 3L)
 
       val namedKey = "files/snapshots/current.json"
       Files.copy(root.resolve("snapshot.json"), root.resolve(namedKey))

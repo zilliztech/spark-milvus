@@ -3,7 +3,7 @@ package com.zilliz.milvus.storage.snapshot
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
-import io.milvus.grpc.schema.CollectionSchema
+import io.milvus.grpc.schema.{CollectionSchema, StructArrayFieldSchema}
 
 class SnapshotTest extends AnyFunSuite with Matchers {
 
@@ -30,6 +30,16 @@ class SnapshotTest extends AnyFunSuite with Matchers {
     origin = SnapshotOrigin.Options,
     bucket = ""
   )
+
+  test("a protobuf struct parent can carry the only external mapping") {
+    val parent = StructArrayFieldSchema(
+      fieldID = 102,
+      name = "items",
+      externalField = "source"
+    )
+    val schema = CollectionSchema(structArrayFields = Seq(parent))
+    snapshot.copy(schema = schema).isExternalCollection shouldBe true
+  }
 
   test("optimizer segment retention keeps the selected segments") {
     val selected = snapshot.retainDataSegments(Set(31L))

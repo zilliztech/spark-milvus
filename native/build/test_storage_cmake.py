@@ -56,6 +56,8 @@ endfunction()
             (source / "CMakeLists.txt").write_text("""
 cmake_minimum_required(VERSION 3.27)
 project(storage_source_graph LANGUAGES CXX)
+add_executable(protobuf::protoc IMPORTED)
+set_target_properties(protobuf::protoc PROPERTIES IMPORTED_LOCATION "${CMAKE_COMMAND}")
 # Packages are represented only by their imported targets. Compile and link
 # validation belongs to the real native build, which resolves Conan packages.
 foreach(target IN ITEMS Boost::boost arrow::arrow milvus-common::milvus-common
@@ -77,6 +79,8 @@ set(known_packages Boost fmt folly glog prometheus-cpp Arrow Azure Protobuf
 set(AWSSDK_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/sdk")
 include("${STORAGE_ADAPTER}")
 milvus_add_storage()
+get_target_property(definitions milvus-storage COMPILE_DEFINITIONS)
+file(WRITE "${CMAKE_BINARY_DIR}/definitions" "${definitions}")
 foreach(target IN ITEMS milvus-storage prsbridge milvus-storage-jni)
   get_target_property(sources ${target} SOURCES)
   file(WRITE "${CMAKE_BINARY_DIR}/${target}.sources" "${sources}")
@@ -95,6 +99,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/bridges" "${bridges}")
                 "cmake", "-S", str(source), "-B", str(build),
                 "-DSTORAGE_ADAPTER=" + str(repository / "native/build/cmake/Storage.cmake"),
                 "-DMILVUS_STORAGE_SOURCE_DIR=" + str(storage),
+                "-DFETCHCONTENT_SOURCE_DIR_STORAGE_MILVUS_PROTO=" + str(repository / "milvus-proto"),
                 "-DFETCHCONTENT_SOURCE_DIR_CORROSION=" + str(corrosion),
             ]
             result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
@@ -106,6 +111,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/bridges" "${bridges}")
                         for path in (build / (target + ".sources")).read_text().split(";")}
 
             cpp_sources = selected_sources("milvus-storage")
+            self.assertIn('MILVUS_STORAGE_VERSION="0.1.0"', (build / "definitions").read_text().split(";"))
             self.assertIn("cpp/src/filesystem/talon/talon_file_system_producer.cpp", cpp_sources)
             self.assertIn("cpp/src/filesystem/talon/talon_file_system.cpp", cpp_sources)
             self.assertIn("cpp/src/filesystem/s3/native_s3_transport.cpp", cpp_sources)

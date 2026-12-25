@@ -1,5 +1,7 @@
 package com.zilliz.milvus.storage.read.exec
 
+import scala.jdk.CollectionConverters._
+
 import org.apache.arrow.c.{ArrowArray, ArrowSchema, Data}
 import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.vector.types.pojo.Schema
@@ -11,6 +13,8 @@ import com.zilliz.milvus.storage.io.NativeObjectStore
 import com.zilliz.milvus.storage.read.plan.{ReadLimits, SegmentReadTask}
 import com.zilliz.milvus.storage.snapshot.SegmentLayout
 import io.milvus.storage.{
+  LogicalReaderMetrics,
+  MilvusLogicalReader,
   MilvusStorageColumnGroups,
   MilvusStorageManifest,
   MilvusStorageManifestHandle,
@@ -56,6 +60,12 @@ trait SegmentReader extends AutoCloseable {
 }
 
 object SegmentReader {
+
+  private[exec] sealed trait Projection
+  private[exec] final case class Physical(schema: Schema, columns: Seq[String])
+      extends Projection
+  private[exec] final case class Logical(schema: Array[Byte], ids: Seq[Long])
+      extends Projection
 
   private[exec] sealed trait Source
   private[exec] final case class ManifestSource(
@@ -230,8 +240,7 @@ object SegmentReader {
           NativeObjectStore.filesystemKey(task.properties, basePath),
           readVersion
         ),
-        arrowSchema,
-        neededColumns,
+        Physical(arrowSchema, neededColumns),
         task.properties,
         task.limits,
         task.expectedRows,
@@ -254,6 +263,38 @@ object SegmentReader {
         allocator
       )
   }
+
+  /** The scan schema can omit unrequested members. The task retains the
+    * complete snapshot schema for identity and manifest validation.
+    */
+  def openLogical(
+      task: SegmentReadTask,
+      scanSchema: Array[Byte],
+      ids: Seq[Long],
+      allocator: BufferAllocator
+  ): SegmentReader =
+    task.layout match {
+      case SegmentLayout.Manifest(path, version) =>
+        val key = NativeObjectStore.filesystemKey(task.properties, path)
+        require(key.nonEmpty, "a logical read requires a segment directory")
+        require(
+          ids.nonEmpty && ids.distinct.size == ids.size,
+          "logical field IDs must be nonempty and unique"
+        )
+        openNative(
+          ManifestSource(key, version),
+          Logical(scanSchema, ids),
+          task.properties,
+          task.limits,
+          task.expectedRows,
+          task.segmentId,
+          allocator
+        )
+      case _ =>
+        throw new IllegalArgumentException(
+          "logical reads require a pinned manifest"
+        )
+    }
 
   /** Opens physical column groups resolved by an input format. The same native
     * reader serves manifest reads, including projection, take, resource
@@ -281,8 +322,7 @@ object SegmentReader {
     )
     openNative(
       ColumnGroupsSource(groups),
-      arrowSchema,
-      neededColumns,
+      Physical(arrowSchema, neededColumns),
       properties,
       limits,
       expectedRows,
@@ -293,8 +333,7 @@ object SegmentReader {
 
   private def openNative(
       source: Source,
-      arrowSchema: Schema,
-      neededColumns: Seq[String],
+      projection: Projection,
       properties: Map[String, String],
       limits: ReadLimits,
       expectedRows: Option[Long],
@@ -311,8 +350,7 @@ object SegmentReader {
     raiseIoThreads(ioThreads(Runtime.getRuntime.availableProcessors()))
     val reader = new NativeSegmentReader(
       source,
-      arrowSchema,
-      neededColumns,
+      projection,
       nativeProperties(properties, limits),
       expectedRows,
       segmentId,
@@ -444,8 +482,7 @@ private[exec] final class ExpectedRowsSegmentReader(
   */
 private[exec] final class NativeSegmentReader(
     source: SegmentReader.Source,
-    arrowSchema: Schema,
-    neededColumns: Seq[String],
+    projection: SegmentReader.Projection,
     nativeProperties: Map[String, String],
     expectedRows: Option[Long],
     segmentId: Long,
@@ -453,6 +490,7 @@ private[exec] final class NativeSegmentReader(
 ) extends SegmentReader
     with Logging {
 
+  private var logical: MilvusLogicalReader = null
   private var schemaStruct: ArrowSchema = null
   private var manifest: MilvusStorageManifestHandle = null
   private var properties: MilvusStorageProperties = null
@@ -473,13 +511,8 @@ private[exec] final class NativeSegmentReader(
   private var nativeStats: Array[Long] = Array(0L, 0L, 0L)
 
   try {
-    schemaStruct = ArrowSchema.allocateNew(allocator)
-    schemaStruct.save(new ArrowSchema.Snapshot())
-    Data.exportSchema(allocator, arrowSchema, null, schemaStruct)
     properties = calls.timed(new MilvusStorageProperties())
     calls.timed(properties.create(nativeProperties))
-    reader = new MilvusStorageReader()
-    val columns = neededColumns.toArray
 
     source match {
       case SegmentReader.ManifestSource(basePath, readVersion) =>
@@ -507,19 +540,48 @@ private[exec] final class NativeSegmentReader(
         ownsColumnGroups = true
     }
 
-    calls.timed(
-      reader.create(
-        columnGroupsHandle,
-        schemaStruct.memoryAddress(),
-        columns,
-        properties
-      )
-    )
-
-    if (!reader.isValid) {
-      throw new IllegalStateException(
-        s"could not open a native reader for segment $segmentId"
-      )
+    (source, projection) match {
+      case (
+            SegmentReader.ManifestSource(path, _),
+            SegmentReader.Logical(bytes, ids)
+          ) =>
+        logical = calls.timed(
+          MilvusLogicalReader.open(
+            columnGroupsHandle,
+            path,
+            bytes,
+            ids.toArray,
+            properties,
+            allocator
+          )
+        )
+        val names = logical.schema.getFields.asScala.map(_.getName)
+        require(
+          names == ids.map(_.toString),
+          s"Expected logical fields ${ids.mkString(",")}, received ${names.mkString(",")}"
+        )
+      case (_, SegmentReader.Logical(_, _)) =>
+        throw new IllegalArgumentException(
+          "logical reads require a pinned manifest"
+        )
+      case (_, SegmentReader.Physical(schema, columns)) =>
+        reader = new MilvusStorageReader()
+        schemaStruct = ArrowSchema.allocateNew(allocator)
+        schemaStruct.save(new ArrowSchema.Snapshot())
+        Data.exportSchema(allocator, schema, null, schemaStruct)
+        calls.timed(
+          reader.create(
+            columnGroupsHandle,
+            schemaStruct.memoryAddress(),
+            columns.toArray,
+            properties
+          )
+        )
+        if (!reader.isValid) {
+          throw new IllegalStateException(
+            s"could not open a native reader for segment $segmentId"
+          )
+        }
     }
   } catch {
     case e: Throwable =>
@@ -529,15 +591,20 @@ private[exec] final class NativeSegmentReader(
 
   override def next(): Option[VectorSchemaRoot] = {
     if (closed) return None
-    // A take-only caller must not open the sequential stream or start reading
-    // the default projection, which can include every raw vector in the segment.
-    if (batchReaderHandle == 0L) {
-      batchReaderHandle = calls.timed(
-        reader.openRecordBatchReaderScala()
-      )
-    }
-    val batch =
+    val batch = if (logical != null) {
+      try Option(calls.timed(logical.readNextBatch()))
+      catch {
+        case failure: Throwable =>
+          // Storage closes its handle on failure. Keep the last metrics snapshot.
+          release()
+          throw failure
+      }
+    } else {
+      // A take-only caller never needs the sequential stream.
+      if (batchReaderHandle == 0L)
+        batchReaderHandle = calls.timed(reader.openRecordBatchReaderScala())
       SegmentReader.readBatch(reader, batchReaderHandle, allocator, calls)
+    }
     batch.foreach { root =>
       delivered += root.getRowCount.toLong
       recordBatch(root)
@@ -551,6 +618,7 @@ private[exec] final class NativeSegmentReader(
       parallelism: Int
   ): SegmentReader.TakeResult = {
     if (closed) throw new IllegalStateException("segment reader is closed")
+    require(logical == null, "take requires a physical reader")
     require(rowIndices != null, "row indices must not be null")
     require(columns != null, "columns must not be null")
     require(
@@ -617,10 +685,14 @@ private[exec] final class NativeSegmentReader(
     allocatedMax = math.max(allocatedMax, allocator.getAllocatedMemory)
   }
 
-  override def metrics: ReadMetrics = synchronized {
-    if (batchReaderHandle != 0L) {
+  private def refreshNativeStats(): Unit = {
+    if (logical != null) nativeStats = LogicalReaderMetrics.snapshot(logical)
+    else if (batchReaderHandle != 0L)
       nativeStats = reader.recordBatchReaderStatsScala(batchReaderHandle)
-    }
+  }
+
+  override def metrics: ReadMetrics = synchronized {
+    refreshNativeStats()
     ReadMetrics(
       jniCalls = calls.calls,
       jniNanos = calls.nanos,
@@ -632,26 +704,33 @@ private[exec] final class NativeSegmentReader(
     )
   }
 
-  override def close(): Unit = release()
+  override def close(): Unit = synchronized {
+    if (closed) return
+    try refreshNativeStats()
+    catch {
+      case e: Throwable =>
+        logWarning("reading the batch reader stats failed", e)
+    } finally release()
+  }
 
-  /** Releases everything still held, in reverse order of acquisition, and
-    * survives being called twice or part-way through construction.
+  /** Also used after a failed open or read, when native stats are unavailable.
     */
   private def release(): Unit = synchronized {
     if (closed) return
     closed = true
-
     if (batchReaderHandle != 0L) {
-      try nativeStats = reader.recordBatchReaderStatsScala(batchReaderHandle)
-      catch {
-        case e: Throwable =>
-          logWarning("reading the batch reader stats failed", e)
-      }
       try calls.timed(reader.destroyRecordBatchReaderScala(batchReaderHandle))
       catch {
         case e: Throwable => logWarning("destroying the batch reader failed", e)
       }
       batchReaderHandle = 0L
+    }
+    if (logical != null) {
+      try calls.timed(logical.close())
+      catch {
+        case e: Throwable => logWarning("closing logical reader failed", e)
+      }
+      logical = null
     }
     if (reader != null) {
       try calls.timed(reader.destroy())

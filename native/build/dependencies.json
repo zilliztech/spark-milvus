@@ -79,6 +79,9 @@
       "hdf5": "Upstream benchmark targets are disabled."
     }
   },
+  "transitive_overrides": [
+    "s2n"
+  ],
   "transitive_references": {
     "aws-c-auth": "aws-c-auth/1.0.2#f587952f127cc579b90265a0f35056df",
     "aws-c-cal": "aws-c-cal/1.0.0#491c588faf51f65212c6537dfd034e7d",
@@ -91,6 +94,6 @@
     "double-conversion": "double-conversion/3.3.0#640e35791a4bac95b0545e2f54b7aceb",
     "fast_float": "fast_float/8.0.0@milvus/dev#c7802833c74c5a86ffed70e4af1a795e",
     "libevent": "libevent/2.1.12#95065aaefcd58d3956d6dfbfc5631d97",
-    "s2n": "s2n/1.7.13#65fb6b8eb85c3ce250b93d3536ec03c6"
+    "s2n": "s2n/1.7.13@milvus/dev#a2e265cdf6cf858bcf836fabc4f86d9a"
   }
 }
