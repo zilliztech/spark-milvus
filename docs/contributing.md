@@ -115,6 +115,14 @@ object-store identity isolation and, on every combination, column replacement
 writes and readback under a prefix-scoped identity.
 Linux x86/ARM and macOS Storage coverage is retained.
 
+On an exact native cache miss, branch builds can recover the Storage JAR
+from a successful `main` push on an ancestor commit. CI checks the platform,
+Storage revision, build files, toolchain and archive checksums before reuse.
+The JAR and its input fingerprint are kept for 14 days. Without a verified
+match, CI builds from source with the existing dependency caches. The ABI
+audit and consumer tests run on either path. Release tags still require
+successful `main` CI on the exact tagged commit.
+
 ## Building the native library
 
 Initialize `milvus-proto` and `milvus-storage`, then use `make native-bundle`.

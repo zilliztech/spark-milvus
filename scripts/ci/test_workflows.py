@@ -577,6 +577,7 @@ class WorkflowGateTest(unittest.TestCase):
         bundle = by_name["Restore the exact native bundle"]
         branch_bundle = by_name["Restore the exact-commit branch native artifact"]
         branch_verify = by_name["Verify the exact-commit branch native artifact"]
+        main_bundle = by_name["Recover an evicted native bundle from main CI"]
         dependencies = by_name["Restore compatible native dependencies"]
         build = by_name["Build Storage and its JNI bindings on a bundle cache miss"]
         audit = by_name["Audit the native ABI on every build and cache hit"]
@@ -585,13 +586,24 @@ class WorkflowGateTest(unittest.TestCase):
         self.assertLess(steps.index(fingerprint), steps.index(bundle))
         self.assertLess(steps.index(bundle), steps.index(branch_bundle))
         self.assertLess(steps.index(branch_bundle), steps.index(branch_verify))
-        self.assertLess(steps.index(branch_verify), steps.index(dependencies))
+        self.assertLess(steps.index(branch_verify), steps.index(main_bundle))
+        self.assertLess(steps.index(main_bundle), steps.index(dependencies))
+        self.assertEqual(main_bundle["if"], "steps.bundle-cache.outputs.cache-hit != 'true' && "
+                         "inputs.native_source_run_id == '' && github.repository == 'zilliztech/spark-milvus' "
+                         "&& github.ref_type == 'branch' && "
+                         "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')")
+        self.assertIn("scripts/ci/restore_main_native.py", main_bundle["run"])
+        self.assertEqual(main_bundle["env"]["GH_TOKEN"], "${{ github.token }}")
+        index = by_name["Preserve cache inputs before a potentially long rebuild"]
+        archive = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
+                       and step["with"].get("name") == "native-${{ matrix.platform }}")
+        self.assertEqual(index["with"]["retention-days"], archive["with"]["retention-days"])
         self.assertNotIn("restore-keys", bundle["with"])
         self.assertEqual(bundle["with"]["key"], "${{ steps.fingerprint.outputs.key }}")
         self.assertEqual(len(bundle["with"]["path"].splitlines()), 2)
         self.assertNotIn("abi.json", bundle["with"]["path"])
         available = ("steps.bundle-cache.outputs.cache-hit != 'true' && "
-                     "steps.branch_bundle_verify.outcome != 'success'")
+                     "steps.branch_bundle_verify.outcome != 'success' && steps.main-bundle.outputs.hit != 'true'")
         self.assertEqual(build["if"], available)
         self.assertEqual(dependencies["if"], build["if"])
         self.assertEqual(branch_bundle["if"],

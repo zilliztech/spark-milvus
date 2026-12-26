@@ -135,7 +135,8 @@ jobs:
           name: cache-inputs-${{ matrix.platform }}
           path: ${{ runner.temp }}/native-cache-inputs.json
           if-no-files-found: warn
-          retention-days: 7
+          # Keep the fingerprint available for the lifetime of its native artifact.
+          retention-days: 14
       - name: Restore the exact native bundle
         id: bundle-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -164,9 +165,23 @@ jobs:
             --artifact "target/native-$NATIVE_PLATFORM" \
             --expected-cache-inputs "$RUNNER_TEMP/native-cache-inputs.json" \
             --platform "$NATIVE_PLATFORM"
+      - name: Recover an evicted native bundle from main CI
+        id: main-bundle
+        if: >-
+          steps.bundle-cache.outputs.cache-hit != 'true' && inputs.native_source_run_id == '' &&
+          github.repository == 'zilliztech/spark-milvus' && github.ref_type == 'branch' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          python3 scripts/ci/restore_main_native.py \
+            --artifact "target/native-$NATIVE_PLATFORM" \
+            --expected-cache-inputs "$RUNNER_TEMP/native-cache-inputs.json" \
+            --platform "$NATIVE_PLATFORM"
       - name: Restore compatible native dependencies
         id: dependency-cache
-        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.branch_bundle_verify.outcome != 'success'
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.branch_bundle_verify.outcome != 'success' && steps.main-bundle.outputs.hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           # Conan auth lives outside p/. Cargo credentials live outside these
@@ -180,7 +195,7 @@ jobs:
           restore-keys: ${{ steps.fingerprint.outputs.dependency_key_prefix }}
       - name: Build Storage and its JNI bindings on a bundle cache miss
         id: native_build
-        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.branch_bundle_verify.outcome != 'success'
+        if: steps.bundle-cache.outputs.cache-hit != 'true' && steps.branch_bundle_verify.outcome != 'success' && steps.main-bundle.outputs.hit != 'true'
         env:
           NATIVE_PLATFORM: ${{ matrix.platform }}
           NATIVE_JOBS: ${{ matrix.build_jobs }}
