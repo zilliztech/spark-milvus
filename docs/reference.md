@@ -4,8 +4,8 @@ The reader consumes fixed Storage V3 snapshots without service calls; the
 [column replacement](column-replacement.md) writes new columns of such a
 snapshot back from a DataFrame. Both support the Spark/Scala combinations in
 [README](../README.md#requirements-and-compatibility).
-This reference describes the current source. The [3.0.1 reference](https://github.com/zilliztech/spark-milvus/blob/v3.0.1/docs/reference.md)
-documents the published version.
+This reference describes the current source. For the published release, see
+the [3.0.2 reference](https://github.com/zilliztech/spark-milvus/blob/v3.0.2/docs/reference.md).
 Follow the [installation guide](../README.md#installing) to select matching
 artifacts; CI candidates are not automatically published to Maven Central.
 
