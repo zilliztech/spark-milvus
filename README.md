@@ -30,9 +30,9 @@ then [run your application](docs/application-development.md#running-your-applica
 For all supported options, defaults and limits, see the
 [Reference](docs/reference.md#2-milvus-format-parameters).
 
-This guide targets **Spark-Milvus 3.0.1** for Milvus 3.0. Use the same
-connector version for the dependency and the examples below. For earlier
-packages, see the [3.0.0 artifact inventory](docs/release-artifacts.md#published-300).
+This guide targets **[Spark-Milvus 3.0.2](https://github.com/zilliztech/spark-milvus/releases/tag/v3.0.2)**
+for Milvus 3.0. Use the same connector version in your build and your
+Spark submission command.
 
 ## Requirements and compatibility
 
@@ -55,8 +55,8 @@ Before writing your application, prepare:
 | 4.0, 4.1, 4.2 | 2.13 | 21 |
 
 Each combination has universal and platform-specific entries. The installation
-examples use Spark 4.0. See the [3.0.1 artifact list](docs/release-artifacts.md#301-artifacts)
-for the coordinate matching your Spark and Scala versions.
+examples use Spark 4.0. Choose the [Maven coordinate](docs/release-artifacts.md#maven-coordinates)
+that matches your Spark and Scala versions.
 
 ### Operating systems and CPU architectures
 
@@ -101,7 +101,7 @@ on your cluster.
 ```xml
 <properties>
   <spark.version>4.0.1</spark.version>
-  <spark-milvus.version>3.0.1</spark-milvus.version>
+  <spark-milvus.version>3.0.2</spark-milvus.version>
 </properties>
 
 <dependencies>
@@ -135,7 +135,7 @@ repositories {
 
 dependencies {
     implementation 'org.scala-lang:scala-library:2.13.16'
-    implementation 'com.zilliz:spark-milvus-4.0_2.13:3.0.1'
+    implementation 'com.zilliz:spark-milvus-4.0_2.13:3.0.2'
     compileOnly 'org.apache.spark:spark-sql_2.13:4.0.1'
 }
 ```
@@ -152,7 +152,7 @@ the explicit `scala-library` dependency.
 scalaVersion := "2.13.16"
 
 libraryDependencies ++= Seq(
-  "com.zilliz" % "spark-milvus-4.0_2.13" % "3.0.1",
+  "com.zilliz" % "spark-milvus-4.0_2.13" % "3.0.2",
   "org.apache.spark" %% "spark-sql" % "4.0.1" % Provided
 )
 ```
@@ -254,9 +254,10 @@ their stored bytes, set `.option("milvus.read.vector.raw", "true")` before
 `.load()`. See
 [supported types](docs/reference.md#supported-data-types).
 
-Spark exposes struct arrays as arrays of structs. See [struct array
-queries](docs/reference.md#struct-array-queries) for member projection,
-indexing, filters and `explode`.
+Starting with 3.0.2, Spark includes supported struct arrays in `SELECT *`
+when it infers the schema. Select columns explicitly if your downstream job
+expects a fixed schema. See [struct array queries](docs/reference.md#struct-array-queries)
+for member projection, indexing, filters and `explode`.
 
 ## Writing Collection data
 
